@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body { width: 260px; font: 13px/1.4 system-ui, sans-serif; padding: 12px; }
+    h1 { font-size: 14px; margin: 0 0 8px; }
+    .row { display: flex; justify-content: space-between; margin: 4px 0; }
+    .val { font-weight: 600; }
+    button { margin-top: 10px; width: 100%; padding: 6px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>WebPrefetch</h1>
+  <div class="row"><span>Состояний в модели:</span><span class="val" id="states">—</span></div>
+  <div class="row"><span>Известных переходов:</span><span class="val" id="edges">—</span></div>
+  <div class="row"><span>Статус:</span><span class="val" id="status">активен</span></div>
+  <button id="reset">Сбросить статистику</button>
+  <script src="popup.js"></script>
+</body>
+</html>

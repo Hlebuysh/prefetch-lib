@@ -1,0 +1,14 @@
+{
+  "name": "webprefetch",
+  "version": "0.1.0",
+  "description": "Библиотека предсказательного префетчинга веб-ресурсов на основе модели поведения пользователя (марковская модель + контекстные сигналы).",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "build": "node tools/build.js",
+    "test": "node --test"
+  },
+  "keywords": ["prefetch", "speculation-rules", "markov", "web-performance", "user-behavior"],
+  "author": "Ясаков Г. Д.",
+  "license": "MIT"
+}
