@@ -34,7 +34,9 @@ export class Prefetcher {
 
   /**
    * Запустить префетчинг для списка кандидатов.
-   * @param {{url: string, probability: number}[]} candidates
+   * Поля strategy и eagerness задаются на кандидата (см. UtilitySelector);
+   * при их отсутствии берутся значения из конфигурации.
+   * @param {{url: string, probability: number, strategy?: string, eagerness?: string}[]} candidates
    */
   prefetch(candidates) {
     if (!this.networkAllows()) return;
@@ -49,15 +51,30 @@ export class Prefetcher {
     fresh.forEach((c) => this.active.add(c.url));
   }
 
+  /**
+   * Кандидаты с разной нетерпеливостью не могут лежать в одном правиле,
+   * поэтому список разбивается по паре (стратегия, eagerness).
+   */
+  buildRules(candidates) {
+    const groups = new Map();
+    for (const c of candidates) {
+      const strategy = c.strategy || this.config.strategy;
+      const eagerness = c.eagerness || 'moderate';
+      const key = strategy + '|' + eagerness;
+      if (!groups.has(key)) groups.set(key, { strategy, eagerness, urls: [] });
+      groups.get(key).urls.push(c.url);
+    }
+    const rules = {};
+    for (const { strategy, eagerness, urls } of groups.values()) {
+      (rules[strategy] ||= []).push({ source: 'list', urls, eagerness });
+    }
+    return rules;
+  }
+
   _viaSpeculationRules(candidates) {
-    const rules = {
-      [this.config.strategy]: [
-        { source: 'list', urls: candidates.map((c) => c.url) },
-      ],
-    };
     const script = document.createElement('script');
     script.type = 'speculationrules';
-    script.textContent = JSON.stringify(rules);
+    script.textContent = JSON.stringify(this.buildRules(candidates));
     document.head.appendChild(script);
   }
 

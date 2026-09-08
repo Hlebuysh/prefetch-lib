@@ -3,21 +3,18 @@
 
 const STORAGE_KEY = 'webprefetch.transitions';
 
-async function render() {
-  const data = await chrome.storage.local.get(STORAGE_KEY);
-  const t = data[STORAGE_KEY] || {};
-  const states = Object.keys(t).length;
-  const edges = Object.values(t).reduce(
-    (sum, m) => sum + Object.keys(m).length,
-    0
-  );
-  document.getElementById('states').textContent = states;
-  document.getElementById('edges').textContent = edges;
+function render() {
+  chrome.runtime.sendMessage({ type: 'stats' }, (s) => {
+    if (!s) return;
+    document.getElementById('states').textContent = s.states;
+    document.getElementById('edges').textContent = s.edges;
+    document.getElementById('sized').textContent = s.sized;
+  });
 }
 
 document.getElementById('reset').addEventListener('click', async () => {
   await chrome.storage.local.set({ [STORAGE_KEY]: {} });
-  render();
+  chrome.runtime.reload();
 });
 
 render();

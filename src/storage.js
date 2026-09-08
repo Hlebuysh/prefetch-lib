@@ -7,10 +7,14 @@ export class TransitionStore {
   /**
    * @param {string} key       ключ хранения
    * @param {Storage} backend  объект с интерфейсом get/set (по умолчанию localStorage)
+   * @param {{autoPersist?: boolean}} options
    */
-  constructor(key, backend = globalThis.localStorage) {
+  constructor(key, backend = globalThis.localStorage, options = {}) {
     this.key = key;
     this.backend = backend;
+    // При офлайн-прогоне логов запись идёт миллионами вызовов, и сохранение
+    // на каждом переходе доминирует над временем самой модели.
+    this.autoPersist = options.autoPersist ?? true;
     // Структура: { "fromState": { "toUrl": count, ... }, ... }
     this.transitions = this._load();
   }
@@ -37,12 +41,21 @@ export class TransitionStore {
   record(from, to) {
     if (!this.transitions[from]) this.transitions[from] = {};
     this.transitions[from][to] = (this.transitions[from][to] || 0) + 1;
-    this.persist();
+    if (this.autoPersist) this.persist();
   }
 
   /** Вернуть карту переходов { url: count } из состояния from. */
   getOutgoing(from) {
     return this.transitions[from] || {};
+  }
+
+  /** Суммарное число наблюдений состояния from (поддержка контекста). */
+  support(from) {
+    const out = this.transitions[from];
+    if (!out) return 0;
+    let n = 0;
+    for (const k in out) n += out[k];
+    return n;
   }
 
   clear() {
