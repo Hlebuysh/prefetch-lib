@@ -1,0 +1,324 @@
+// Сквозная проверка в настоящем Chrome: node tools/e2e.mjs [параметры]
+//
+//   --mode=auto|link   механизм загрузки в демо (по умолчанию auto — Speculation Rules)
+//   --extension        проверять расширение из dist/extension на страницах без библиотеки
+//   --thrift=N         бережливость политики (по умолчанию — как в библиотеке)
+//   --headed           показать окно браузера
+//   --chrome=путь      исполняемый файл Chrome (или переменная CHROME_PATH)
+//
+// Сценарий: открыть главную демо-сайта, провести курсор к ссылке «Каталог»,
+// убедиться, что сервер получил запрос с заголовком Sec-Purpose: prefetch,
+// кликнуть и проверить по Navigation Timing, что страница взята из предзагрузки.
+//
+// Зависимостей нет: браузером управляет протокол DevTools через WebSocket,
+// встроенный в Node. Профиль браузера временный и удаляется после проверки.
+
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const args = new Map(process.argv.slice(2).map((a) => a.replace(/^--/, '').split('=')).map(([k, v]) => [k, v ?? true]));
+const mode = args.get('mode') ?? 'auto';
+const withExtension = args.has('extension');
+const port = Number(args.get('port') ?? 8137);
+const htmlDelayMs = 400;
+const origin = `http://localhost:${port}`;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(what, probe, timeoutMs = 8000, stepMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`не дождались: ${what}`);
+    await sleep(stepMs);
+  }
+}
+
+function findChrome() {
+  const candidates = [
+    args.get('chrome'),
+    process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
+  const found = candidates.find((path) => typeof path === 'string' && existsSync(path));
+  if (!found) throw new Error('Chrome не найден: укажите путь через --chrome=… или CHROME_PATH');
+  return found;
+}
+
+/** Минимальный клиент протокола DevTools. */
+class Cdp {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ws.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data);
+      const waiter = this.pending.get(message.id);
+      if (!waiter) return;
+      this.pending.delete(message.id);
+      if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
+      else waiter.resolve(message.result);
+    });
+  }
+
+  ready() {
+    return new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', () => reject(new Error('не удалось подключиться к DevTools')), { once: true });
+    });
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  }
+
+  close() {
+    this.ws.close();
+  }
+}
+
+const serverLog = [];
+const children = [];
+let profileDir;
+
+async function cleanup() {
+  for (const child of children) child.kill();
+  await sleep(300);
+  if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+}
+
+async function main() {
+  if (!existsSync(join(root, 'dist', 'webprefetch.js'))) throw new Error('нет сборки: сначала выполните npm run build');
+
+  // 1. Демо-сервер. В режиме расширения страницы отдаются без библиотеки.
+  const serverArgs = [join(root, 'tools', 'serve.mjs'), String(port), String(htmlDelayMs)];
+  if (withExtension) serverArgs.push('--plain');
+  const server = spawn(process.execPath, serverArgs, { stdio: ['ignore', 'pipe', 'inherit'] });
+  children.push(server);
+  server.stdout.setEncoding('utf8');
+  server.stdout.on('data', (chunk) => serverLog.push(...chunk.split('\n').filter(Boolean)));
+  await waitFor('запуск демо-сервера', () => serverLog.length > 0);
+
+  // 2. Браузер с временным профилем.
+  profileDir = await mkdtemp(join(tmpdir(), 'webprefetch-e2e-'));
+  const chromeArgs = [
+    `--user-data-dir=${profileDir}`,
+    '--remote-debugging-port=0',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1280,900',
+  ];
+  if (!args.has('headed')) chromeArgs.push('--headless=new');
+  if (withExtension) {
+    // Загрузка распакованного расширения через DevTools (Extensions.loadUnpacked).
+    chromeArgs.push('--enable-unsafe-extension-debugging');
+  }
+  chromeArgs.push('about:blank');
+  const chrome = spawn(findChrome(), chromeArgs, { stdio: 'ignore' });
+  children.push(chrome);
+
+  const portFile = join(profileDir, 'DevToolsActivePort');
+  const [debugPort, browserPath] = await waitFor('порт DevTools', async () => {
+    const text = await readFile(portFile, 'utf8').catch(() => '');
+    const lines = text.trim().split('\n');
+    return lines.length >= 2 ? lines : null;
+  });
+
+  const cdp = new Cdp(`ws://127.0.0.1:${debugPort}${browserPath}`);
+  await cdp.ready();
+  const version = await cdp.send('Browser.getVersion');
+  console.log(`Браузер: ${version.product}${args.has('headed') ? '' : ' (headless)'}`);
+
+  let extensionId = null;
+  if (withExtension) {
+    const extensionDir = join(root, 'dist', 'extension');
+    try {
+      const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionDir });
+      extensionId = id;
+      console.log(`Расширение загружено: ${id}`);
+      await sleep(1000); // сервис-воркеру нужно время на запуск
+    } catch (error) {
+      throw new Error(`не удалось загрузить расширение (${error.message}); проверьте его вручную через chrome://extensions`);
+    }
+  }
+
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = (method, params) => cdp.send(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (exceptionDetails) throw new Error(`ошибка на странице: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+    return result.value;
+  };
+  await page('Page.enable');
+  await page('Runtime.enable');
+
+  // 3. Настройки демо и главная страница.
+  if (!withExtension) {
+    const settings = { mode };
+    if (args.has('thrift')) settings.thrift = Number(args.get('thrift'));
+    await page('Page.addScriptToEvaluateOnNewDocument', {
+      source: `if (location.origin === ${JSON.stringify(origin)} && !localStorage.getItem('webprefetch.demo.settings'))
+        localStorage.setItem('webprefetch.demo.settings', ${JSON.stringify(JSON.stringify(settings))});`,
+    });
+  }
+  await page('Page.navigate', { url: `${origin}/demo/index.html` });
+  await waitFor('загрузка главной', () => evaluate(`document.readyState === 'complete' && !!document.querySelector('a.hero')`));
+  if (!withExtension) await waitFor('запуск движка', () => evaluate('!!window.webprefetch'));
+  await sleep(500);
+
+  const info = await evaluate(`(() => {
+    const r = document.querySelector('a.hero').getBoundingClientRect();
+    return {
+      rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+      downlink: navigator.connection?.downlink,
+      visible: document.visibilityState,
+      policy: document.getElementById('wp-policy')?.textContent ?? null,
+    };
+  })()`);
+  console.log(`Оценка канала: ${info.downlink} Мбит/с; вкладка: ${info.visible}`);
+  if (info.policy) console.log(info.policy);
+
+  // 4. Курсор движется к ссылке по прямой и останавливается на ней.
+  const target = { x: info.rect.x + info.rect.width / 2, y: info.rect.y + info.rect.height / 2 };
+  const start = { x: target.x + 420, y: target.y - 230 };
+  const steps = 12;
+  const logMark = serverLog.length;
+  const moveStarted = Date.now();
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    await page('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: start.x + (target.x - start.x) * t,
+      y: start.y + (target.y - start.y) * t,
+      pointerType: 'mouse',
+    });
+    await sleep(45);
+  }
+
+  const isPrefetch = (line) => line.includes('/demo/catalog.html') && line.includes('[prefetch');
+  let prefetchSeenMs = null;
+  try {
+    await waitFor('запрос предзагрузки на сервере', () => serverLog.slice(logMark).some(isPrefetch), 4000, 25);
+    prefetchSeenMs = Date.now() - moveStarted;
+  } catch {
+    // Отсутствие запроса — результат проверки, а не сбой сценария.
+  }
+  const decisions = withExtension ? null : await evaluate(`document.getElementById('wp-decisions').innerText`);
+  const scored = withExtension ? null : await evaluate(`document.getElementById('wp-scored').innerText`);
+  const rules = await evaluate(`[...document.querySelectorAll('script[type=speculationrules]')].map((s) => s.textContent)`);
+  const links = await evaluate(`[...document.querySelectorAll('link[rel=prefetch]')].map((l) => l.href)`);
+
+  // Дать предзагрузке завершиться (сервер отвечает с задержкой), затем клик.
+  await sleep(htmlDelayMs + 300);
+  await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+  await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+  await waitFor('переход в каталог', () =>
+    evaluate(`location.pathname.endsWith('/catalog.html') && document.readyState === 'complete'`).catch(() => false),
+  );
+  const nav = await evaluate(`(() => {
+    const n = performance.getEntriesByType('navigation')[0];
+    return { deliveryType: n.deliveryType, ttfbMs: Math.round(Math.max(0, n.responseStart - (n.activationStart ?? 0))), prerendered: (n.activationStart ?? 0) > 0 };
+  })()`);
+
+  // В режиме расширения — что дошло до сервис-воркера (он единственный пишет в хранилище).
+  let stored = null;
+  let popup = null;
+  if (extensionId) {
+    await sleep(2500); // обратная связь уходит при выгрузке страницы, запись в хранилище отложенная
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const worker = targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+    if (worker) {
+      const attached = await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true });
+      const { result } = await cdp.send(
+        'Runtime.evaluate',
+        { expression: 'chrome.storage.local.get(null)', returnByValue: true, awaitPromise: true },
+        attached.sessionId,
+      );
+      stored = result.value ?? null;
+    }
+    // Всплывающее окно открывается как обычная вкладка: проверяем, что оно показывает те же данные.
+    const popupTarget = await cdp.send('Target.createTarget', { url: `chrome-extension://${extensionId}/popup.html` });
+    const popupSession = await cdp.send('Target.attachToTarget', { targetId: popupTarget.targetId, flatten: true });
+    await sleep(1000);
+    const { result: popupResult } = await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `JSON.stringify({
+          counts: document.getElementById('counts')?.textContent,
+          precision: document.getElementById('precision')?.textContent,
+          ttfb: document.getElementById('ttfb')?.textContent,
+          models: document.getElementById('models')?.children.length,
+          mechanism: document.getElementById('mechanism')?.value,
+        })`,
+        returnByValue: true,
+      },
+      popupSession.sessionId,
+    );
+    popup = JSON.parse(popupResult.value ?? 'null');
+  }
+
+  cdp.close();
+
+  // 5. Отчёт.
+  const servedFromPrefetch = nav.prerendered || nav.deliveryType === 'navigational-prefetch' || nav.deliveryType === 'cache';
+  console.log('');
+  console.log(`Режим: ${withExtension ? 'расширение' : `библиотека на странице, механизм ${mode}`}`);
+  if (scored) console.log(`Оценки моделей перед кликом:\n  ${scored.replaceAll('\n', '\n  ')}`);
+  if (decisions) console.log(`Решения политики: ${decisions.replaceAll('\n', '; ')}`);
+  console.log(`Правила Speculation Rules в документе: ${rules.length ? rules.join(' ') : 'нет'}`);
+  console.log(`Элементы <link rel=prefetch>: ${links.length ? links.join(', ') : 'нет'}`);
+  console.log(`Запрос предзагрузки на сервере: ${prefetchSeenMs === null ? 'НЕТ' : `да, ответ отдан через ${prefetchSeenMs} мс после начала движения (включая задержку сервера)`}`);
+  console.log(`Страница каталога получена: deliveryType = "${nav.deliveryType}", TTFB = ${nav.ttfbMs} мс (задержка сервера ${htmlDelayMs} мс)`);
+  let feedbackOk = true;
+  if (extensionId) {
+    const metrics = stored?.['webprefetch.stats']?.metrics;
+    const loads = stored?.['webprefetch.stats']?.loads;
+    const models = Object.keys(stored?.['webprefetch.models']?.predictors ?? {});
+    feedbackOk = !!metrics && metrics.hits.prefetch >= 1 && loads?.prefetched >= 1 && models.length > 0;
+    console.log(
+      metrics
+        ? `Сервис-воркер: просмотров ${metrics.views}, переходов ${metrics.navigations}, prefetch ${metrics.speculations.prefetch}, ` +
+            `попаданий ${metrics.hits.prefetch}; загрузок страниц ${loads.total}, из предзагрузки ${loads.prefetched}; ` +
+            `сохранены модели: ${models.join(', ') || 'нет'}`
+        : `Сервис-воркер: статистика НЕ найдена (ключи хранилища: ${Object.keys(stored ?? {}).join(', ') || 'нет'})`,
+    );
+    console.log(
+      popup
+        ? `Всплывающее окно: загрузок / попаданий ${popup.counts}, точность ${popup.precision}, TTFB с предзагрузкой / без ${popup.ttfb}, ` +
+            `моделей в списке ${popup.models}, механизм ${popup.mechanism}`
+        : 'Всплывающее окно: НЕ открылось',
+    );
+    feedbackOk &&= !!popup && popup.models > 0 && popup.counts?.trim() === '1 / 1';
+  }
+  console.log('');
+  const ok = prefetchSeenMs !== null && servedFromPrefetch && nav.ttfbMs < htmlDelayMs / 2 && feedbackOk;
+  console.log(ok ? 'ИТОГ: предзагрузка сработала и была использована при переходе.' : 'ИТОГ: предзагрузка НЕ подтверждена.');
+  return ok;
+}
+
+let ok = false;
+try {
+  ok = await main();
+} catch (error) {
+  console.error(`Ошибка: ${error.message}`);
+  if (serverLog.length) console.error(`Журнал сервера (хвост):\n  ${serverLog.slice(-8).join('\n  ')}`);
+} finally {
+  await cleanup();
+}
+process.exit(ok ? 0 : 1);

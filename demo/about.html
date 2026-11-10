@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>О проекте — демо WebPrefetch</title>
+  <link rel="stylesheet" href="demo.css" />
+</head>
+<body>
+  <main>
+    <h1>Как это работает</h1>
+    <p>Сенсоры собирают телеметрию (навигация, курсор, наведение), модели оценивают вероятность перехода по каждой ссылке, комбинатор объединяет оценки, а политика решает, окупится ли загрузка при такой вероятности и текущей сети.</p>
+    <p>Когда вы кликаете по ссылке или уходите со страницы, предсказания размечаются фактическим исходом и модели дообучаются — прямо в браузере, без отправки данных на сервер.</p>
+    <p>В консоли доступен объект <code>webprefetch</code>: например, <code>webprefetch.registry.setEnabled("pointer", false)</code> отключит модель курсора.</p>
+    <p><a href="index.html">На главную</a> · <a href="catalog.html">В каталог</a></p>
+  </main>
+  <script type="module" src="demo.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Товар — демо WebPrefetch</title>
+  <link rel="stylesheet" href="demo.css" />
+</head>
+<body>
+  <main>
+    <h1 id="title">Товар</h1>
+    <p>Карточка товара. Отсюда обычно возвращаются в каталог — после пары повторов марковская модель начнёт предсказывать это ещё до движения мыши.</p>
+    <a class="hero" href="catalog.html">← Назад в каталог</a>
+    <p><a href="index.html">На главную</a> · <a href="about.html">О проекте</a></p>
+    <script>document.getElementById("title").textContent = "Товар № " + (new URLSearchParams(location.search).get("id") ?? "?");</script>
+  </main>
+  <script type="module" src="demo.js"></script>
+</body>
+</html>

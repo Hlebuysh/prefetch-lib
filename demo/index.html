@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Главная — демо WebPrefetch</title>
+  <link rel="stylesheet" href="demo.css" />
+</head>
+<body>
+  <main>
+    <h1>Демо-магазин</h1>
+    <p>Походите по сайту: панель справа показывает, какие ссылки модели считают вероятными, что было загружено заранее и пригодилось ли это. Сервер отвечает на каждый HTML-запрос с задержкой — страница, взятая из предзагрузки, открывается мгновенно.</p>
+    <a class="hero" href="catalog.html">Перейти в каталог →</a>
+    <p>Популярное:</p>
+    <ul class="grid">
+      <li><a href="item.html?id=1">Чайник</a></li>
+      <li><a href="item.html?id=2">Лампа</a></li>
+      <li><a href="item.html?id=3">Плед</a></li>
+    </ul>
+    <p><a href="about.html">Как это работает</a> · <a href="logout.html">Выйти</a> <span class="muted">(ссылка «Выйти» никогда не предзагружается)</span></p>
+  </main>
+  <script type="module" src="demo.js"></script>
+</body>
+</html>
