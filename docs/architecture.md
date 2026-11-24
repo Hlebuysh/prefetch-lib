@@ -343,7 +343,8 @@ src/
   browser.ts          готовая сборка createWebPrefetch()
 extension/            расширение Manifest V3 (background, content, popup)
 demo/                 демо-сайт с панелью наблюдения
-tools/                сборка, демо-сервер, офлайн-симуляция, сквозная проверка в Chrome
+tools/                сборка, демо-сервер, офлайн-симуляция, сквозная проверка в Chrome,
+                      воспроизведение траекторий курсора (serp-geometry, replay-cursor)
 test/                 юнит- и интеграционные тесты (node --test)
 docs/                 архитектура и материалы НИР
 ```

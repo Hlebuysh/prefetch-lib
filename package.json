@@ -24,6 +24,8 @@
     "typecheck": "tsc -p tsconfig.check.json",
     "test": "node --test \"test/**/*.test.ts\"",
     "simulate": "node tools/simulate.ts",
+    "cursor:geometry": "node tools/serp-geometry.ts",
+    "cursor:replay": "node tools/replay-cursor.ts",
     "demo": "node tools/serve.mjs",
     "e2e": "node tools/e2e.mjs",
     "check": "npm run typecheck && npm test"
