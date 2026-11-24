@@ -148,11 +148,30 @@ export interface ThresholdOutcome {
   leadMs: number | null;
 }
 
+/** Что сделала политика движка в одном просмотре. */
+export interface PolicyOutcome {
+  /** Различных адресов, загруженных заранее (prefetch или prerender). */
+  prefetched: number;
+  /** Из них — не цель клика. */
+  prefetchWasted: number;
+  /** Различных адресов, к источникам которых открыто соединение (preconnect). */
+  preconnected: number;
+  /** Из них — к источнику, отличному от источника цели. */
+  preconnectWasted: number;
+  /** Опережение загрузки цели, мс; `null` — цель заранее не загружалась. */
+  prefetchLeadMs: number | null;
+  /** Опережение прогрева соединения с источником цели (любым действием), мс; `null` — не прогревалось. */
+  warmLeadMs: number | null;
+  /** Цель на том же источнике, что и страница: соединение и так открыто. */
+  targetSameOrigin: boolean;
+}
+
 export interface TraceResult {
   id: string;
   clicked: string | null;
   /** По порогам из `thresholds`. */
   outcomes: ThresholdOutcome[];
+  policy: PolicyOutcome;
   /** Сколько мс до клика цель непрерывно была лучшим кандидатом ансамбля; `null` — не была в последнем такте. */
   top1LeadMs: number | null;
   /** Была ли цель лучшим кандидатом в последнем такте перед кликом. */
@@ -167,6 +186,9 @@ export interface ReplayResult {
 }
 
 export const DEFAULT_THRESHOLDS = [0.1, 0.2, 0.3, 0.5, 0.7, 0.9] as const;
+
+/** Частая сетка порогов 0,05…0,95 — для кривых «полнота — лишние загрузки». */
+export const FINE_THRESHOLDS: readonly number[] = Array.from({ length: 19 }, (_, i) => (i + 1) * 5 / 100);
 
 /**
  * Прогоняет трассы через один экземпляр движка — как одна долгоживущая вкладка,
@@ -244,7 +266,12 @@ export async function replay(traces: readonly Trace[], options: ReplayOptions): 
 }
 
 /** Метрики просмотра по тактам, предшествовавшим клику (или концу просмотра). */
-export function evaluateTrace(trace: Pick<Trace, 'id' | 'clicked'>, rounds: readonly RoundReport[], endTs: number, thresholds: readonly number[]): TraceResult {
+export function evaluateTrace(
+  trace: Pick<Trace, 'id' | 'clicked'> & { pageUrl?: string },
+  rounds: readonly RoundReport[],
+  endTs: number,
+  thresholds: readonly number[],
+): TraceResult {
   const firstCross = thresholds.map(() => new Map<string, number>());
   for (const round of rounds) {
     for (const s of round.scored) {
@@ -270,7 +297,40 @@ export function evaluateTrace(trace: Pick<Trace, 'id' | 'clicked'>, rounds: read
     top1AtClick = streakStart !== null;
     top1LeadMs = streakStart === null ? null : endTs - streakStart;
   }
-  return { id: trace.id, clicked: trace.clicked, outcomes, top1LeadMs, top1AtClick };
+  return { id: trace.id, clicked: trace.clicked, outcomes, policy: policyOutcome(trace, rounds, endTs), top1LeadMs, top1AtClick };
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+/** Разбор решений политики: что загружено, какие соединения открыты и когда. */
+function policyOutcome(trace: Pick<Trace, 'clicked'> & { pageUrl?: string }, rounds: readonly RoundReport[], endTs: number): PolicyOutcome {
+  const prefetch = new Map<string, number>();
+  const preconnect = new Map<string, number>();
+  let warmTs: number | null = null;
+  const targetOrigin = trace.clicked ? originOf(trace.clicked) : null;
+  for (const round of rounds) {
+    for (const d of round.decisions) {
+      const first = d.action === 'preconnect' ? preconnect : prefetch;
+      if (!first.has(d.url)) first.set(d.url, round.ts);
+      if (targetOrigin !== null && warmTs === null && originOf(d.url) === targetOrigin) warmTs = round.ts;
+    }
+  }
+  const prefetchTs = trace.clicked ? prefetch.get(trace.clicked) : undefined;
+  return {
+    prefetched: prefetch.size,
+    prefetchWasted: prefetch.size - (prefetchTs === undefined ? 0 : 1),
+    preconnected: preconnect.size,
+    preconnectWasted: [...preconnect.keys()].filter((url) => originOf(url) !== targetOrigin).length,
+    prefetchLeadMs: prefetchTs === undefined ? null : endTs - prefetchTs,
+    warmLeadMs: warmTs === null ? null : endTs - warmTs,
+    targetSameOrigin: targetOrigin !== null && trace.pageUrl !== undefined && targetOrigin === originOf(trace.pageUrl),
+  };
 }
 
 // ───────────────────────────── Сводка ─────────────────────────────
@@ -316,6 +376,105 @@ export function summarizeThresholds(results: readonly TraceResult[], thresholds:
       wastePerView: ratio(fetched - hits, results.length),
     };
   });
+}
+
+/**
+ * Лучшая полнота, достижимая при среднем числе лишних загрузок не больше `budget`:
+ * верхняя огибающая точек «лишние загрузки → полнота» по порогам с линейной
+ * интерполяцией между соседними порогами (смешивание двух порогов в нужной пропорции).
+ */
+export function recallAtWaste(points: readonly { waste: number; recall: number }[], budget: number): number {
+  const sorted = [{ waste: 0, recall: 0 }, ...points].sort((a, b) => a.waste - b.waste || a.recall - b.recall);
+  const hull: { waste: number; recall: number }[] = [];
+  for (const p of sorted) {
+    if (hull.length && p.recall <= hull[hull.length - 1].recall) continue; // доминируемая точка
+    hull.push(p);
+  }
+  let best = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const p = hull[i];
+    if (p.waste <= budget) {
+      best = p.recall;
+      continue;
+    }
+    const q = hull[i - 1];
+    best = q.recall + ((p.recall - q.recall) * (budget - q.waste)) / (p.waste - q.waste);
+    break;
+  }
+  return best;
+}
+
+export interface PolicyEconomics {
+  /** Минимальное опережение, при котором загрузка документа успевает завершиться, мс. */
+  minLeadMs: number;
+  /** Выигрыш и стоимость действий — как в UtilityPolicy по умолчанию. */
+  prefetchMs: number;
+  prefetchKb: number;
+  preconnectMs: number;
+  preconnectKb: number;
+}
+
+export const DEFAULT_ECONOMICS: PolicyEconomics = { minLeadMs: 300, prefetchMs: 400, prefetchKb: 35, preconnectMs: 100, preconnectKb: 2 };
+
+export interface PolicySummary {
+  clicks: number;
+  prefetchPerView: number;
+  /** Доля загрузок, которые пригодились. */
+  prefetchPrecision: number;
+  /** Доля кликов, цель которых загружена не позже чем за `minLeadMs`. */
+  prefetchRecallUseful: number;
+  preconnectPerView: number;
+  /** Доля кликов по ссылкам на чужой источник, соединение с которым прогрето заранее (≥ `preconnectMs`). */
+  warmRecall: number;
+  /** Трафик впустую на просмотр, КБ. */
+  wasteKbPerView: number;
+  /**
+   * Оценка сэкономленного ожидания на клик, мс: опережение, но не больше
+   * выигрыша действия (загрузка не может сэкономить больше, чем длится сама).
+   */
+  savedMsPerClick: number;
+}
+
+export function summarizePolicy(results: readonly TraceResult[], economics: PolicyEconomics = DEFAULT_ECONOMICS): PolicySummary {
+  const e = economics;
+  let clicks = 0;
+  let crossOriginClicks = 0;
+  let prefetched = 0;
+  let prefetchHits = 0;
+  let useful = 0;
+  let preconnected = 0;
+  let warm = 0;
+  let wasteKb = 0;
+  let saved = 0;
+  for (const r of results) {
+    const p = r.policy;
+    prefetched += p.prefetched;
+    preconnected += p.preconnected;
+    wasteKb += p.prefetchWasted * e.prefetchKb + p.preconnectWasted * e.preconnectKb;
+    if (!r.clicked) continue;
+    clicks += 1;
+    if (p.prefetchLeadMs !== null) {
+      prefetchHits += 1;
+      if (p.prefetchLeadMs >= e.minLeadMs) useful += 1;
+    }
+    if (!p.targetSameOrigin) {
+      crossOriginClicks += 1;
+      if (p.warmLeadMs !== null && p.warmLeadMs >= e.preconnectMs) warm += 1;
+    }
+    const fromPrefetch = p.prefetchLeadMs === null ? 0 : Math.min(p.prefetchLeadMs, e.prefetchMs);
+    const fromWarm = p.warmLeadMs === null || p.targetSameOrigin ? 0 : Math.min(p.warmLeadMs, e.preconnectMs);
+    saved += Math.max(fromPrefetch, fromWarm);
+  }
+  return {
+    clicks,
+    prefetchPerView: ratio(prefetched, results.length),
+    prefetchPrecision: ratio(prefetchHits, prefetched),
+    prefetchRecallUseful: ratio(useful, clicks),
+    preconnectPerView: ratio(preconnected, results.length),
+    warmRecall: ratio(warm, crossOriginClicks),
+    wasteKbPerView: ratio(wasteKb, results.length),
+    savedMsPerClick: ratio(saved, clicks),
+  };
 }
 
 export function median(values: readonly number[]): number | null {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createPointerPredictor, HoverHeuristicPredictor } from '../src/index.ts';
 import type { RoundReport } from '../src/index.ts';
 import { agreement, layoutWidth, parseLog, resolveHref, type CursorEvent, type SerpGeometry, type SerpLayout } from '../tools/cursor-data.ts';
-import { buildTrace, evaluateTrace, replay, ReplayClock, summarizeThresholds, type Trace } from '../tools/cursor-replay.ts';
+import { buildTrace, evaluateTrace, recallAtWaste, replay, ReplayClock, summarizePolicy, summarizeThresholds, type Trace } from '../tools/cursor-replay.ts';
 
 const PAGE = 'https://www.google.com/search?q=test';
 
@@ -211,4 +211,44 @@ test('replay: просмотры не влияют друг на друга, к�
   );
   assert.equal(result.engine.navigations, 2);
   assert.equal(result.engine.hits, 2);
+});
+
+test('recallAtWaste: верхняя огибающая с интерполяцией, доминируемые пороги отбрасываются', () => {
+  const points = [
+    { waste: 0.5, recall: 0.4 },
+    { waste: 1.0, recall: 0.6 },
+    { waste: 1.2, recall: 0.5 }, // хуже предыдущей при большей цене
+    { waste: 2.0, recall: 0.8 },
+  ];
+  assert.equal(recallAtWaste(points, 0.25), 0.2);
+  assert.equal(recallAtWaste(points, 1), 0.6);
+  assert.ok(Math.abs(recallAtWaste(points, 1.5) - 0.7) < 1e-9);
+  assert.equal(recallAtWaste(points, 10), 0.8); // бюджет больше нужного — лучшая точка
+});
+
+test('evaluateTrace + summarizePolicy: загрузки, прогрев соединения и экономия', () => {
+  const round = (ts: number, decisions: [string, 'preconnect' | 'prefetch'][]): RoundReport => ({
+    ts,
+    scored: [],
+    decisions: decisions.map(([url, action]) => ({ url, action, probability: 0.5 })),
+  });
+  const other = 'https://ex.test/other';
+  const far = 'https://far.test/x';
+  // Соединение с ex.test открыто за 900 мс (через другую ссылку), цель загружена за 200 мс.
+  const rounds = [round(100, [[other, 'preconnect'], [far, 'preconnect']]), round(800, [[B, 'prefetch'], [A, 'prefetch']])];
+  const r = evaluateTrace({ id: 't', clicked: B, pageUrl: PAGE }, rounds, 1000, [0.5]);
+  assert.deepEqual(r.policy, {
+    prefetched: 2,
+    prefetchWasted: 1,
+    preconnected: 2,
+    preconnectWasted: 1, // far.test; ex.test — источник цели
+    prefetchLeadMs: 200,
+    warmLeadMs: 900,
+    targetSameOrigin: false,
+  });
+  const s = summarizePolicy([r]);
+  assert.equal(s.prefetchRecallUseful, 0); // 200 мс < 300 мс
+  assert.equal(s.warmRecall, 1);
+  assert.equal(s.wasteKbPerView, 35 + 2);
+  assert.equal(s.savedMsPerClick, 200); // max(min(200, 400), min(900, 100))
 });
