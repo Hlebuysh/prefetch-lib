@@ -56,6 +56,16 @@ function findChrome() {
   return found;
 }
 
+/** Выполнить выражение в сервис-воркере расширения и вернуть результат. */
+async function workerEval(cdp, extensionId, expression) {
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const worker = targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+  if (!worker) return null;
+  const attached = await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true });
+  const { result } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, attached.sessionId);
+  return result.value ?? null;
+}
+
 /** Минимальный клиент протокола DevTools. */
 class Cdp {
   constructor(url) {
@@ -152,6 +162,12 @@ async function main() {
       extensionId = id;
       console.log(`Расширение загружено: ${id}`);
       await sleep(1000); // сервис-воркеру нужно время на запуск
+      // Запись траекторий включается так же, как флажком во всплывающем окне.
+      await workerEval(
+        cdp,
+        id,
+        "chrome.storage.local.get('webprefetch.settings').then((s) => chrome.storage.local.set({ 'webprefetch.settings': { ...(s['webprefetch.settings'] ?? {}), collectTraces: true } }))",
+      );
     } catch (error) {
       throw new Error(`не удалось загрузить расширение (${error.message}); проверьте его вручную через chrome://extensions`);
     }
@@ -241,17 +257,7 @@ async function main() {
   let popup = null;
   if (extensionId) {
     await sleep(2500); // обратная связь уходит при выгрузке страницы, запись в хранилище отложенная
-    const { targetInfos } = await cdp.send('Target.getTargets');
-    const worker = targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
-    if (worker) {
-      const attached = await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true });
-      const { result } = await cdp.send(
-        'Runtime.evaluate',
-        { expression: 'chrome.storage.local.get(null)', returnByValue: true, awaitPromise: true },
-        attached.sessionId,
-      );
-      stored = result.value ?? null;
-    }
+    stored = await workerEval(cdp, extensionId, 'chrome.storage.local.get(null)');
     // Всплывающее окно открывается как обычная вкладка: проверяем, что оно показывает те же данные.
     const popupTarget = await cdp.send('Target.createTarget', { url: `chrome-extension://${extensionId}/popup.html` });
     const popupSession = await cdp.send('Target.attachToTarget', { targetId: popupTarget.targetId, flatten: true });
@@ -305,6 +311,21 @@ async function main() {
         : 'Всплывающее окно: НЕ открылось',
     );
     feedbackOk &&= !!popup && popup.models > 0 && popup.counts?.trim() === '1 / 1';
+
+    // Запись просмотра: курсор, ссылки, исход, загрузка следующей страницы, адреса — хешами.
+    const chunks = Object.entries(stored ?? {}).filter(([key]) => /^webprefetch\.traces\.\d+$/.test(key)).flatMap(([, items]) => items);
+    const trace = chunks.find((t) => t.outcome?.link >= 0);
+    const raw = JSON.stringify(chunks);
+    const anonymous = chunks.length > 0 && !raw.includes('localhost') && !raw.includes('catalog');
+    console.log(
+      trace
+        ? `Запись просмотра: записей ${chunks.length}, шагов ${trace.steps.length}, ссылок ${trace.links.length} (с геометрией ${trace.links.filter((l) => l.rect).length}), ` +
+            `решений ${trace.decisions.length}, исход — ссылка №${trace.outcome.link} через ${trace.outcome.t} мс, ` +
+            `загрузка перехода: ${trace.load ? `из предзагрузки — ${trace.load.prefetched ? 'да' : 'нет'}, TTFB ${Math.round(trace.load.ttfbMs)} мс` : 'нет данных'}; ` +
+            `адреса обезличены — ${anonymous ? 'да' : 'НЕТ'}`
+        : `Запись просмотра: НЕ найдена (записей ${chunks.length}; collectTraces = ${stored?.['webprefetch.settings']?.collectTraces}; ключи: ${Object.keys(stored ?? {}).join(', ')})`,
+    );
+    feedbackOk &&= !!trace && trace.steps.length > 0 && trace.load?.prefetched === true && anonymous;
   }
   console.log('');
   const ok = prefetchSeenMs !== null && servedFromPrefetch && nav.ttfbMs < htmlDelayMs / 2 && feedbackOk;

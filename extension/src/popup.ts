@@ -26,7 +26,7 @@ async function update(patch: Partial<Settings>): Promise<void> {
 }
 
 function renderSettings(): void {
-  for (const id of ['enabled', 'dryRun', 'allowPrerender', 'collectDataset'] as const) {
+  for (const id of ['enabled', 'dryRun', 'allowPrerender', 'collectDataset', 'collectTraces'] as const) {
     const box = $<HTMLInputElement>(id);
     box.checked = settings[id];
     box.onchange = () => void update({ [id]: box.checked });
@@ -80,6 +80,7 @@ async function renderStats(): Promise<void> {
   const warm = loads.prefetched + loads.prerendered;
   $('ttfb').textContent = `${mean(loads.ttfbSumPrefetched, warm)} / ${mean(loads.ttfbSumOther, loads.total - warm)} мс`;
   $('datasetSize').textContent = `записей: ${stats.datasetSize}`;
+  $('tracesSize').textContent = `просмотров: ${stats.tracesSize}`;
 
   const titles: Record<string, string> = { [ENSEMBLE_ID]: 'Ансамбль' };
   for (const key of MODEL_KEYS) titles[key] = MODEL_CATALOG[key].title;
@@ -99,7 +100,8 @@ async function renderStats(): Promise<void> {
 
 $('export').onclick = async () => {
   const data = await ask<ExportResponse>({ type: 'export' });
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  // Без отступов: записи траекторий занимают десятки мегабайт.
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const a = Object.assign(document.createElement('a'), {
     href: URL.createObjectURL(blob),
     download: `webprefetch-${data.exportedAt.slice(0, 10)}.json`,
@@ -109,7 +111,7 @@ $('export').onclick = async () => {
 };
 
 $('reset').onclick = async () => {
-  if (!confirm('Удалить выученные модели, статистику и датасет?')) return;
+  if (!confirm('Удалить выученные модели, статистику, датасет и записи просмотров?')) return;
   await ask({ type: 'reset' });
   location.reload();
 };

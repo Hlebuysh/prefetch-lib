@@ -52,6 +52,17 @@ export {
 } from './policy/policy.ts';
 export { DomExecutor, RecordingExecutor, type DomExecutorOptions } from './executors/dom.ts';
 
+// Запись просмотров для офлайн-анализа
+export {
+  TraceRecorder,
+  anonymizeView,
+  RECORDED_TELEMETRY,
+  type RecordedView,
+  type RecordedLink,
+  type RecordedStep,
+  type TraceRecorderOptions,
+} from './recording/trace.ts';
+
 // Сенсоры и хранилища
 export { NavigationSensor, type NavigationSensorOptions } from './sensors/navigation.ts';
 export { PointerSensor, ScrollSensor, LifecycleSensor } from './sensors/pointer.ts';

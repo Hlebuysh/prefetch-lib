@@ -9,6 +9,7 @@
 import {
   HedgeCombiner,
   MarkovPredictor,
+  anonymizeView,
   emptyMetrics,
   mergeMetrics,
   normalizeUrl,
@@ -30,6 +31,7 @@ import {
   type Settings,
   type StatsResponse,
 } from './shared.ts';
+import { TraceStore, type TraceRef } from './traces.ts';
 
 const MAX_TRAIL = 8;
 const MAX_DATASET = 500;
@@ -57,6 +59,11 @@ let dataset: Feedback[] = [];
 /** История по вкладкам: tabId → последние URL, включая текущий. */
 let trails: Record<string, string[]> = {};
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+const traces = new TraceStore(chrome.storage.local, { prefix: KEYS.traces });
+/** Соль для хешей адресов: случайная, создаётся при установке и не покидает расширение. */
+let salt = '';
+/** Последний записанный просмотр по вкладкам — ждёт отчёта о загрузке страницы перехода. */
+const awaitingLoad = new Map<number, { url: string; ref: Promise<TraceRef> }>();
 
 // Воркер выгружается при простое, поэтому каждое событие сначала ждёт восстановления состояния.
 let ready = init();
@@ -70,6 +77,12 @@ async function init(): Promise<void> {
   stats = { metrics: mergeMetrics(emptyMetrics(), s?.metrics ?? emptyMetrics()), loads: { ...emptyLoads(), ...s?.loads } };
   dataset = (stored[KEYS.dataset] as Feedback[] | undefined) ?? [];
   trails = ((await chrome.storage.session.get(KEYS.trails))[KEYS.trails] as Record<string, string[]> | undefined) ?? {};
+  await traces.load();
+  salt = ((await chrome.storage.local.get(KEYS.salt))[KEYS.salt] as string | undefined) ?? '';
+  if (!salt) {
+    salt = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))));
+    await chrome.storage.local.set({ [KEYS.salt]: salt });
+  }
 }
 
 function scheduleSave(): void {
@@ -83,6 +96,7 @@ function scheduleSave(): void {
 async function save(): Promise<void> {
   await registry.save();
   await chrome.storage.local.set({ [KEYS.stats]: stats, [KEYS.dataset]: dataset });
+  await traces.save();
 }
 
 // Настройки изменены во всплывающем окне — пересобираем реестр, сохранив выученное.
@@ -153,7 +167,27 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       scheduleSave();
       return true;
     }
+    case 'trace': {
+      if (!settings.collectTraces) return false;
+      const enabled = Object.entries(settings.models).filter(([, on]) => on).map(([key]) => key);
+      const config = { models: enabled, combiner: settings.combiner, thrift: settings.thrift, dryRun: settings.dryRun, mechanism: settings.mechanism };
+      const ref = anonymizeView(message.view, salt).then((view) => traces.add({ ...view, config }));
+      // Ожидание регистрируется до первого await: отчёт новой страницы может прийти раньше, чем закончится хеширование.
+      const tabId = sender.tab?.id;
+      if (tabId !== undefined && message.view.outcome.url !== null) awaitingLoad.set(tabId, { url: message.view.outcome.url, ref });
+      await ref;
+      scheduleSave();
+      return true;
+    }
     case 'page-load': {
+      const tabId = sender.tab?.id;
+      const awaiting = tabId === undefined ? undefined : awaitingLoad.get(tabId);
+      if (awaiting && tabId !== undefined) {
+        awaitingLoad.delete(tabId);
+        const { prefetched, prerendered, ttfbMs } = message.report;
+        if (awaiting.url === message.report.url) await traces.patch(await awaiting.ref, { load: { prefetched, prerendered, ttfbMs } });
+        scheduleSave();
+      }
       const { loads } = stats;
       const { prefetched, prerendered, ttfbMs } = message.report;
       loads.total += 1;
@@ -175,6 +209,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
         loads: stats.loads,
         shares: combiner instanceof HedgeCombiner ? combiner.shares() : undefined,
         datasetSize: dataset.length,
+        tracesSize: traces.size,
         markovContexts: markov instanceof MarkovPredictor ? markov.size : 0,
       };
       return response;
@@ -187,6 +222,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
         metrics: stats.metrics,
         loads: stats.loads,
         dataset,
+        traces: await traces.all(),
       };
       return response;
     }
@@ -194,6 +230,8 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       registry.reset();
       stats = { metrics: emptyMetrics(), loads: emptyLoads() };
       dataset = [];
+      awaitingLoad.clear();
+      await traces.clear();
       await save();
       return true;
     }

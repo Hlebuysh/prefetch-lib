@@ -24,6 +24,11 @@ export interface EngineOptions {
   policy: Policy;
   executor: Executor;
   sensors?: Sensor[];
+  /**
+   * Виды телеметрии, нужные помимо моделей: запись траекторий, отладка.
+   * Сенсоры этих видов работают, даже если ни одна модель их не потребляет.
+   */
+  telemetry?: readonly TelemetryKind[];
   candidates?: CandidateSource;
   /** Текущие условия (сеть, видимость). По умолчанию — «ограничений нет». */
   environment?: () => Omit<Environment, 'pageUrl'>;
@@ -92,6 +97,7 @@ export class PrefetchEngine {
   private readonly policy: Policy;
   private readonly executor: Executor;
   private readonly sensors: Sensor[];
+  private readonly extraTelemetry: readonly TelemetryKind[];
   private readonly candidates?: CandidateSource;
   private readonly environment: () => Omit<Environment, 'pageUrl'>;
   private readonly viewport: () => { width: number; height: number };
@@ -119,6 +125,7 @@ export class PrefetchEngine {
     this.policy = options.policy;
     this.executor = options.executor;
     this.sensors = options.sensors ?? [];
+    this.extraTelemetry = options.telemetry ?? [];
     this.candidates = options.candidates;
     this.environment = options.environment ?? (() => ({ saveData: false, visible: true }));
     this.viewport = options.viewport ?? (() => ({ width: 0, height: 0 }));
@@ -176,7 +183,7 @@ export class PrefetchEngine {
   syncSensors(): void {
     if (!this.started) return;
     const needed = this.registry.requiredTelemetry();
-    for (const kind of CORE_KINDS) needed.add(kind);
+    for (const kind of [...CORE_KINDS, ...this.extraTelemetry]) needed.add(kind);
     for (const sensor of this.sensors) {
       const wanted = sensor.produces.some((kind) => needed.has(kind));
       if (wanted && !this.running.has(sensor)) {

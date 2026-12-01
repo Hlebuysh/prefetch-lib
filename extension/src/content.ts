@@ -10,9 +10,12 @@ import {
   DomExecutor,
   DomLinkSource,
   PrefetchEngine,
+  RECORDED_TELEMETRY,
+  TraceRecorder,
   UtilityPolicy,
   browserEnvironment,
   defaultSensors,
+  normalizeUrl,
 } from '../../src/index.ts';
 import { buildRegistry, type HelloResponse, type Message, type PageLoadReport } from './shared.ts';
 
@@ -28,6 +31,7 @@ function reportPageLoad(): void {
   if (!nav) return;
   const activation = nav.activationStart ?? 0;
   const report: PageLoadReport = {
+    url: normalizeUrl(location.href),
     prefetched: nav.deliveryType === 'navigational-prefetch',
     prerendered: activation > 0,
     // Для заранее отрисованной страницы отсчёт идёт от момента активации.
@@ -47,6 +51,17 @@ async function main(): Promise<void> {
   const registry = buildRegistry(settings);
   registry.importState(hello.snapshot);
 
+  // Запись просмотров: адреса уходят в воркер как есть и обезличиваются там, до записи на диск.
+  const recorder = settings.collectTraces
+    ? new TraceRecorder({
+        onRecord: (view) => send({ type: 'trace', view }),
+        scroll: () => [scrollX, scrollY],
+        viewport: () => ({ width: innerWidth, height: innerHeight }),
+        environment: browserEnvironment,
+      })
+    : null;
+  const links = new DomLinkSource();
+
   const engine = new PrefetchEngine({
     registry,
     policy: new UtilityPolicy({
@@ -55,13 +70,15 @@ async function main(): Promise<void> {
     }),
     executor: new DomExecutor({ mode: settings.mechanism }),
     sensors: defaultSensors({ trail: hello.trail, persist: false }),
-    candidates: new DomLinkSource(),
+    candidates: recorder ? recorder.wrap(links) : links,
+    telemetry: recorder ? RECORDED_TELEMETRY : [],
     environment: browserEnvironment,
     viewport: () => ({ width: innerWidth, height: innerHeight }),
     dryRun: settings.dryRun,
   });
 
   engine.on('feedback', (feedback) => send({ type: 'feedback', feedback, metrics: engine.metrics.drain() }));
+  recorder?.attach(engine);
   await engine.start();
 }
 

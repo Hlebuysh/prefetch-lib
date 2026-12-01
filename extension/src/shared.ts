@@ -16,9 +16,11 @@ import {
   type MetricsSnapshot,
   type MetricsSummary,
   type Predictor,
+  type RecordedView,
   type RegistrySnapshot,
   type StateStore,
 } from '../../src/index.ts';
+import type { StoredTrace } from './traces.ts';
 
 // ───────────────────────────── Каталог модулей ─────────────────────────────
 
@@ -81,6 +83,12 @@ export interface Settings {
   allowPrerender: boolean;
   /** Сохранять размеченные примеры для офлайн-анализа. */
   collectDataset: boolean;
+  /**
+   * Записывать просмотры целиком (курсор, геометрия ссылок, решения, исход) —
+   * материал для офлайн-сравнения моделей. Адреса сохраняются только в виде
+   * солёных хешей.
+   */
+  collectTraces: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -92,6 +100,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mechanism: 'auto',
   allowPrerender: false,
   collectDataset: false,
+  collectTraces: false,
 };
 
 export const KEYS = {
@@ -100,6 +109,8 @@ export const KEYS = {
   stats: 'webprefetch.stats',
   dataset: 'webprefetch.dataset',
   trails: 'webprefetch.trails',
+  traces: 'webprefetch.traces',
+  salt: 'webprefetch.salt',
 } as const;
 
 export async function loadSettings(): Promise<Settings> {
@@ -127,6 +138,8 @@ export function buildRegistry(settings: Settings, store?: StateStore): ModelRegi
 
 /** Подтверждённые браузером факты о загрузке страницы (Navigation Timing). */
 export interface PageLoadReport {
+  /** Нормализованный адрес загруженной страницы. */
+  url: string;
   /** Документ взят из буфера предзагрузки (deliveryType = navigational-prefetch). */
   prefetched: boolean;
   /** Страница была отрисована заранее (activationStart > 0). */
@@ -139,6 +152,7 @@ export type Message =
   | { type: 'hello' }
   | { type: 'feedback'; feedback: Feedback; metrics: MetricsSnapshot }
   | { type: 'page-load'; report: PageLoadReport }
+  | { type: 'trace'; view: RecordedView }
   | { type: 'stats' }
   | { type: 'export' }
   | { type: 'reset' };
@@ -164,6 +178,7 @@ export interface StatsResponse {
   /** Доли веса моделей в ансамбле (для комбинатора Hedge). */
   shares?: Record<string, number>;
   datasetSize: number;
+  tracesSize: number;
   markovContexts: number;
 }
 
@@ -174,4 +189,6 @@ export interface ExportResponse {
   metrics: MetricsSnapshot;
   loads: LoadStats;
   dataset: Feedback[];
+  /** Записанные просмотры (адреса обезличены). */
+  traces: StoredTrace[];
 }
