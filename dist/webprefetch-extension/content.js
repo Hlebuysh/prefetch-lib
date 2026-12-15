@@ -377,6 +377,7 @@
       this.reopenTimer = void 0;
       this.executor.reset();
       this.rounds.clear();
+      this.telemetry.clear("link-press");
       this.view = { url, history: history2, startTs: ts, resolved: false, ledger: /* @__PURE__ */ new Map() };
     }
     schedule() {
