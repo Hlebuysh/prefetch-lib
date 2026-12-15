@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>WebPrefetch</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fg: #1c2530; --muted: #66727f; --line: #dde3ea; --bg: #ffffff; --panel: #f4f6f9; --accent: #2563a8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #e6eaef; --muted: #98a3af; --line: #343c46; --bg: #1b1f24; --panel: #242a31; --accent: #7fb2ea; }
+    }
+    * { box-sizing: border-box; }
+    body { width: 340px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    h1 { font-size: 15px; margin: 0; }
+    h2 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 14px 0 6px; }
+    .panel { background: var(--panel); border-radius: 8px; padding: 8px 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 0; }
+    .row small { display: block; color: var(--muted); font-size: 11px; }
+    .val { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+    label.row { cursor: pointer; }
+    input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
+    select, input[type="range"] { accent-color: var(--accent); max-width: 150px; }
+    select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 4px; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: 3px 0 3px 8px; }
+    th { font-weight: 500; color: var(--muted); font-size: 11px; }
+    th:first-child, td:first-child { text-align: left; padding-left: 0; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    button { flex: 1; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    .empty { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>WebPrefetch</h1>
+    <label class="row"><span>Включено</span><input type="checkbox" id="enabled" /></label>
+  </header>
+
+  <h2>Результат</h2>
+  <div class="panel">
+    <div class="row"><span>Точность <small>доля загрузок, которые пригодились</small></span><span class="val" id="precision">—</span></div>
+    <div class="row"><span>Полнота <small>доля переходов, подготовленных заранее</small></span><span class="val" id="recall">—</span></div>
+    <div class="row"><span>Опережение клика</span><span class="val" id="lead">—</span></div>
+    <div class="row"><span>Загрузок / попаданий</span><span class="val" id="counts">—</span></div>
+    <div class="row"><span>TTFB: с предзагрузкой / без <small>по данным Navigation Timing</small></span><span class="val" id="ttfb">—</span></div>
+  </div>
+
+  <h2>Модели</h2>
+  <div class="panel" id="models"></div>
+  <div class="panel" style="margin-top:6px">
+    <table>
+      <thead><tr><th>Качество</th><th>top-1</th><th>Brier</th><th>вес</th></tr></thead>
+      <tbody id="quality"><tr><td class="empty" colspan="4">пока нет данных</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>Политика</h2>
+  <div class="panel">
+    <div class="row"><span>Объединение моделей</span><select id="combiner"></select></div>
+    <div class="row"><span>Бережливость <small>скорость ↔ трафик</small></span><span><input type="range" id="thrift" min="0.5" max="16" step="0.5" /> <span class="val" id="thriftValue"></span></span></div>
+    <div class="row"><span>Механизм загрузки <small>&lt;link&gt; — если правила не срабатывают</small></span><select id="mechanism"><option value="auto">Speculation Rules</option><option value="link">&lt;link rel=prefetch&gt;</option></select></div>
+    <label class="row"><span>Разрешить prerender <small>страница исполняется заранее</small></span><input type="checkbox" id="allowPrerender" /></label>
+    <label class="row"><span>Теневой режим <small>предсказывать, но не загружать</small></span><input type="checkbox" id="dryRun" /></label>
+    <label class="row"><span>Собирать датасет <small id="datasetSize"></small></span><input type="checkbox" id="collectDataset" /></label>
+    <label class="row"><span>Записывать траектории <small id="tracesSize"></small><small>курсор и ссылки; адреса — только хешами</small></span><input type="checkbox" id="collectTraces" /></label>
+  </div>
+
+  <div class="actions">
+    <button id="export">Экспорт JSON</button>
+    <button id="reset">Сбросить</button>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
