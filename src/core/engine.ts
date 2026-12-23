@@ -242,6 +242,7 @@ export class PrefetchEngine {
     this.reopenTimer = undefined;
     this.executor.reset();
     this.rounds.clear();
+    this.telemetry.clear('link-press');
     this.view = { url, history, startTs: ts, resolved: false, ledger: new Map() };
   }
 

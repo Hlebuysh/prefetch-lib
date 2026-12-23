@@ -6,6 +6,7 @@ import { ModelRegistry } from '../src/core/registry.ts';
 import { RecordingExecutor } from '../src/executors/dom.ts';
 import { seededRandom } from '../src/ml/math.ts';
 import { ThresholdPolicy } from '../src/policy/policy.ts';
+import { HoverHeuristicPredictor } from '../src/predictors/hover.ts';
 import { MarkovPredictor } from '../src/predictors/markov.ts';
 import { MemoryStore } from '../src/storage/stores.ts';
 import type { Feedback, LabeledExample, Prediction, PredictionContext, Predictor, Sensor, TelemetryEmit } from '../src/types.ts';
@@ -222,4 +223,18 @@ test('реестр: замена модели и сохранение состо
 
   registry.setEnabled('markov', false);
   assert.equal(registry.requiredTelemetry().size, 0);
+});
+
+test('нажатие с предыдущего экрана не порождает решение на новом', async () => {
+  const { engine, executor, visit, clock } = setup({ predictors: [new HoverHeuristicPredictor()] });
+  await engine.start();
+
+  visit(A);
+  engine.emit('link-press', { url: C });
+  visit(B, 2000);
+  assert.equal(executor.executed.length, 0);
+
+  engine.emit('link-press', { url: C });
+  clock.advance(200);
+  assert.deepEqual(executor.executed.map((d) => d.url), [C]);
 });
