@@ -52,6 +52,14 @@ export class NavigationSensor implements Sensor {
     this.persist();
     emit('navigation', { url: this.current, type: 'load', trail: this.trail.slice() });
 
+    // Возврат из bfcache оживляет документ без загрузки и без currententrychange,
+    // а просмотр в нём уже завершён: без этого события движок молчал бы до следующего перехода.
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) this.emit?.('navigation', { url: this.current, type: 'traverse', trail: this.trail.slice() });
+    };
+    addEventListener('pageshow', onShow);
+    this.cleanup.push(() => removeEventListener('pageshow', onShow));
+
     const nav = (globalThis as { navigation?: NavigationLike }).navigation;
     if (nav) {
       const onChange = (event: Event & { navigationType?: string }) => {
