@@ -28,11 +28,13 @@ export interface TelemetryMap {
   /** Положение и скорость прокрутки (px и px/с). */
   scroll: { y: number; velocity: number };
   /** Курсор или фокус вошёл в ссылку / покинул её. */
-  'link-hover': { url: string; phase: 'enter' | 'leave' };
+  'link-hover': { url: string; phase: 'enter' | 'leave'; element?: number };
   /** Нажатие (pointerdown / touchstart) на ссылке — ещё не клик. */
-  'link-press': { url: string };
+  'link-press': { url: string; element?: number };
   /** Клик по ссылке: фактический исход для обучения. */
-  'link-click': { url: string };
+  'link-click': { url: string; element?: number };
+  /** Ссылку открыли в другой вкладке или окне: текущий просмотр продолжается. */
+  'link-open': { url: string; element?: number };
   /** Жизненный цикл документа. */
   lifecycle: { phase: 'visible' | 'hidden' | 'pagehide' };
 }
@@ -78,13 +80,20 @@ export interface LinkCandidate {
   rect?: Rect;
   inViewport: boolean;
   sameOrigin: boolean;
+  /** Номер элемента в документе: различает ссылки с одинаковым адресом. Моделям не нужен. */
+  element?: number;
 }
+
+/** Почему ссылки больше нет среди кандидатов: ушла из вьюпорта или скрыта, удалена из DOM, не вошла в лимит. */
+export type AbsenceReason = 'hidden' | 'removed' | 'limit';
 
 /** Поставщик кандидатов (в браузере — обход якорей DOM). */
 export interface CandidateSource {
   start?(): void;
   stop?(): void;
   collect(): LinkCandidate[];
+  /** Причина исчезновения элемента, который был в предыдущем сборе. */
+  absence?(element: number): AbsenceReason | undefined;
 }
 
 // ───────────────────────────── Предсказание ─────────────────────────────

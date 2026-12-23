@@ -61,6 +61,9 @@ export {
   type RecordedView,
   type RecordedLink,
   type RecordedStep,
+  type RecordedConditions,
+  type RecordedLayout,
+  type ViewResult,
   type TraceRecorderOptions,
 } from './recording/trace.ts';
 

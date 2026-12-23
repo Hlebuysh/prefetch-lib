@@ -1,12 +1,27 @@
-import type { CandidateSource, LinkCandidate, Sensor, TelemetryEmit } from '../types.ts';
+import type { AbsenceReason, CandidateSource, LinkCandidate, Sensor, TelemetryEmit } from '../types.ts';
 import { normalizeUrl } from '../core/url.ts';
+
+const elementIds = new WeakMap<Element, number>();
+let nextElementId = 0;
+
+function elementId(anchor: Element): number {
+  let id = elementIds.get(anchor);
+  if (id === undefined) elementIds.set(anchor, (id = nextElementId++));
+  return id;
+}
+
+const isWeb = (anchor: HTMLAnchorElement): boolean => anchor.protocol === 'http:' || anchor.protocol === 'https:';
+
+const opensHere = (anchor: HTMLAnchorElement): boolean => !anchor.target || anchor.target === '_self';
 
 /** Ссылка, переход по которой меняет текущую вкладку и допускает предзагрузку. */
 function navigable(anchor: HTMLAnchorElement): boolean {
-  if (anchor.protocol !== 'http:' && anchor.protocol !== 'https:') return false;
+  if (!isWeb(anchor)) return false;
   if (anchor.hasAttribute('download') || anchor.hasAttribute('data-no-prefetch')) return false;
-  return !anchor.target || anchor.target === '_self';
+  return opensHere(anchor);
 }
+
+const describe = (anchor: HTMLAnchorElement) => ({ url: normalizeUrl(anchor.href), element: elementId(anchor) });
 
 function anchorOf(target: EventTarget | null): HTMLAnchorElement | null {
   const anchor = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null;
@@ -20,16 +35,16 @@ function anchorOf(target: EventTarget | null): HTMLAnchorElement | null {
  */
 export class LinkInteractionSensor implements Sensor {
   readonly id = 'link-interaction';
-  readonly produces = ['link-hover', 'link-press', 'link-click'] as const;
+  readonly produces = ['link-hover', 'link-press', 'link-click', 'link-open'] as const;
   private stopFn?: () => void;
 
   start(emit: TelemetryEmit): void {
     let hovered: HTMLAnchorElement | null = null;
     const setHovered = (anchor: HTMLAnchorElement | null) => {
       if (anchor === hovered) return;
-      if (hovered) emit('link-hover', { url: normalizeUrl(hovered.href), phase: 'leave' });
+      if (hovered) emit('link-hover', { ...describe(hovered), phase: 'leave' });
       hovered = anchor;
-      if (anchor) emit('link-hover', { url: normalizeUrl(anchor.href), phase: 'enter' });
+      if (anchor) emit('link-hover', { ...describe(anchor), phase: 'enter' });
     };
 
     const onOver = (event: PointerEvent) => {
@@ -45,13 +60,17 @@ export class LinkInteractionSensor implements Sensor {
     const onFocusOut = () => setHovered(null);
     const onDown = (event: PointerEvent) => {
       const anchor = event.button === 0 ? anchorOf(event.target) : null;
-      if (anchor) emit('link-press', { url: normalizeUrl(anchor.href) });
+      if (anchor) emit('link-press', describe(anchor));
     };
     const onClick = (event: MouseEvent) => {
-      // Клик с модификатором открывает ссылку в новой вкладке — текущая страница остаётся.
-      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const anchor = anchorOf(event.target);
-      if (anchor) emit('link-click', { url: normalizeUrl(anchor.href) });
+      if (event.button > 1 || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+      if (!link) return;
+      if (event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey || !opensHere(link)) {
+        if (isWeb(link)) emit('link-open', describe(link));
+      } else if (navigable(link)) {
+        emit('link-click', describe(link));
+      }
     };
 
     const opts = { passive: true, capture: true } as const;
@@ -61,6 +80,7 @@ export class LinkInteractionSensor implements Sensor {
     document.addEventListener('focusout', onFocusOut, opts);
     document.addEventListener('pointerdown', onDown, opts);
     document.addEventListener('click', onClick, opts);
+    document.addEventListener('auxclick', onClick, opts);
     this.stopFn = () => {
       document.removeEventListener('pointerover', onOver, opts);
       document.documentElement.removeEventListener('pointerleave', onLeave, opts);
@@ -68,6 +88,7 @@ export class LinkInteractionSensor implements Sensor {
       document.removeEventListener('focusout', onFocusOut, opts);
       document.removeEventListener('pointerdown', onDown, opts);
       document.removeEventListener('click', onClick, opts);
+      document.removeEventListener('auxclick', onClick, opts);
     };
   }
 
@@ -98,6 +119,9 @@ export class DomLinkSource implements CandidateSource {
   private intersection?: IntersectionObserver;
   private mutation?: MutationObserver;
   private cache: LinkCandidate[] = [];
+  private collected = new Map<number, HTMLAnchorElement>();
+  private previous = new Map<number, HTMLAnchorElement>();
+  private overflow = false;
   private cacheTs = -Infinity;
   private rescanPending = false;
   private readonly invalidate = (): void => {
@@ -144,17 +168,26 @@ export class DomLinkSource implements CandidateSource {
     const now = Date.now();
     if (now - this.cacheTs < this.ttlMs) return this.cache;
     const out: LinkCandidate[] = [];
+    this.previous = this.collected;
+    this.collected = new Map();
+    this.overflow = false;
     const vw = innerWidth;
     const vh = innerHeight;
     for (const anchor of this.visible) {
-      if (out.length >= this.max) break;
+      if (out.length >= this.max) {
+        this.overflow = true;
+        break;
+      }
       if (!anchor.isConnected || !navigable(anchor)) continue;
       const r = anchor.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
       const cx = r.left + r.width / 2;
       const cy = r.top + r.height / 2;
+      const { url, element } = describe(anchor);
+      this.collected.set(element, anchor);
       out.push({
-        url: normalizeUrl(anchor.href),
+        url,
+        element,
         rect: { x: r.left, y: r.top, width: r.width, height: r.height },
         inViewport: cx >= 0 && cx <= vw && cy >= 0 && cy <= vh,
         sameOrigin: anchor.origin === location.origin,
@@ -165,7 +198,16 @@ export class DomLinkSource implements CandidateSource {
     return out;
   }
 
+  absence(element: number): AbsenceReason | undefined {
+    const anchor = this.previous.get(element);
+    if (!anchor || this.collected.has(element)) return undefined;
+    if (!anchor.isConnected) return 'removed';
+    return this.overflow && this.visible.has(anchor) ? 'limit' : 'hidden';
+  }
+
   stop(): void {
+    this.collected.clear();
+    this.previous.clear();
     this.intersection?.disconnect();
     this.mutation?.disconnect();
     this.intersection = this.mutation = undefined;

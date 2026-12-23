@@ -47,6 +47,8 @@ export interface EngineOptions {
   activityWindowMs?: number;
   /** Обучать модели реестра на месте. Отключается, если обучение вынесено в другой контекст. */
   learnLocally?: boolean;
+  /** Планировать такты самостоятельно. При воспроизведении записи `tick()` вызывается снаружи. */
+  autoTick?: boolean;
   /** Теневой режим: предсказывать, размечать и считать метрики, но ничего не загружать. */
   dryRun?: boolean;
 }
@@ -57,7 +59,17 @@ export interface RoundReport {
   decisions: readonly Decision[];
 }
 
+/** Открыт новый просмотр. `reopen` — после клика переход за секунду не произошёл. */
+export interface ViewReport {
+  url: string;
+  /** Предыдущие страницы вкладки, без текущей. */
+  trail: readonly string[];
+  ts: number;
+  cause: TelemetryMap['navigation']['type'] | 'reopen';
+}
+
 export interface EngineEvents {
+  view: ViewReport;
   telemetry: TelemetryEvent;
   round: RoundReport;
   feedback: Feedback;
@@ -112,6 +124,7 @@ export class PrefetchEngine {
   private readonly negativesPerRound: number;
   private readonly learnLocally: boolean;
   private readonly activityWindowMs: number;
+  private readonly autoTick: boolean;
   dryRun: boolean;
 
   private readonly rounds: RoundLog;
@@ -141,6 +154,7 @@ export class PrefetchEngine {
     this.negativesPerRound = options.negativesPerRound ?? 6;
     this.learnLocally = options.learnLocally ?? true;
     this.activityWindowMs = options.activityWindowMs ?? 1500;
+    this.autoTick = options.autoTick ?? true;
     this.dryRun = options.dryRun ?? false;
     this.rounds = new RoundLog({ random: this.random });
   }
@@ -207,6 +221,11 @@ export class PrefetchEngine {
   }
 
   private handle(event: TelemetryEvent): void {
+    // Нужно только записи: иначе сам факт записи сдвигал бы такты и решения.
+    if (event.kind === 'link-open') {
+      this.fire('telemetry', event);
+      return;
+    }
     this.telemetry.push(event);
     this.registry.observe(event);
     this.fire('telemetry', event);
@@ -217,7 +236,7 @@ export class PrefetchEngine {
         const changed = !this.view || this.view.url !== url;
         if (this.view && !this.view.resolved && changed) this.resolve(url, event.ts);
         if (changed || this.view!.resolved) {
-          this.openView(url, [...trail, url], event.ts);
+          this.openView(url, [...trail, url], event.ts, event.data.type);
           if (changed) this.forgetPress(event.ts);
         }
         break;
@@ -230,7 +249,7 @@ export class PrefetchEngine {
           // тоже нет (ссылка открыла модальное окно или новую вкладку), начинаем
           // новый просмотр той же страницы.
           this.reopenTimer = this.clock.setTimeout(() => {
-            if (this.view === view) this.openView(view.url, view.history, this.clock.now());
+            if (this.view === view) this.openView(view.url, view.history, this.clock.now(), 'reopen');
           }, 1000);
         }
         break;
@@ -260,16 +279,17 @@ export class PrefetchEngine {
     if (press && ts - press.ts < PRESS_TTL_MS) this.view!.leftBy = press.data.url;
   }
 
-  private openView(url: string, history: string[], ts: number): void {
+  private openView(url: string, history: string[], ts: number, cause: ViewReport['cause']): void {
     this.clock.clearTimeout(this.reopenTimer);
     this.reopenTimer = undefined;
     this.executor.reset();
     this.rounds.clear();
     this.view = { url, history, startTs: ts, resolved: false, ledger: new Map() };
+    this.fire('view', { url, trail: history.slice(0, -1), ts, cause });
   }
 
   private schedule(): void {
-    if (this.timer !== undefined || !this.started) return;
+    if (this.timer !== undefined || !this.started || !this.autoTick) return;
     const wait = Math.max(0, this.lastTickTs + this.minTickIntervalMs - this.clock.now());
     this.timer = this.clock.setTimeout(() => {
       this.timer = undefined;

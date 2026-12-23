@@ -1,5 +1,5 @@
-import type { CandidateSource, Environment, Feedback, LinkCandidate, SpeculationAction, TelemetryEvent, TelemetryKind } from '../types.ts';
-import type { EngineEvents } from '../core/engine.ts';
+import type { AbsenceReason, CandidateSource, Environment, Feedback, LinkCandidate, SpeculationAction, TelemetryEvent, TelemetryKind, TelemetryMap } from '../types.ts';
+import type { EngineEvents, ViewReport } from '../core/engine.ts';
 
 /**
  * Запись просмотров страниц для офлайн-анализа.
@@ -15,13 +15,19 @@ import type { EngineEvents } from '../core/engine.ts';
  * сети передаются функциями, поэтому запись работает и в тестах.
  */
 
-/** Шаг записи. Время — мс от начала просмотра, координаты — в системе документа. */
+/**
+ * Шаг записи. Время — мс от начала просмотра, координаты — в системе документа.
+ * `element` — номер в `RecordedView.elements`. Отрицательное время — события между
+ * кликом, завершившим прошлый просмотр, и открытием этого: они тоже влияют на решения.
+ */
 export type RecordedStep =
   | ['p', t: number, x: number, y: number] // курсор
   | ['s', t: number, y: number] // прокрутка
-  | ['h', t: number, link: number, enter: 0 | 1] // наведение на ссылку / уход с неё
-  | ['d', t: number, link: number] // нажатие на ссылке
-  | ['c', t: number, link: number]; // клик по ссылке
+  | ['h', t: number, link: number, enter: 0 | 1, element?: number] // наведение на ссылку / уход с неё
+  | ['d', t: number, link: number, element?: number] // нажатие на ссылке
+  | ['c', t: number, link: number, element?: number] // клик по ссылке
+  | ['o', t: number, link: number, element?: number] // ссылка открыта в другой вкладке
+  | ['l', t: number, phase: 'visible' | 'hidden' | 'pagehide']; // видимость вкладки, уход со страницы
 
 export interface RecordedLink {
   url: string;
@@ -32,8 +38,35 @@ export interface RecordedLink {
   rect: [x: number, y: number, width: number, height: number] | null;
 }
 
+/**
+ * Изменение набора ссылок, замеченное на такте (не точный момент изменения DOM):
+ * элемент появился или сдвинулся либо пропал. `fixed` = 1 — ссылка закреплена
+ * на экране, и её координаты даны в системе вьюпорта, иначе — документа.
+ */
+export type RecordedLayout =
+  | [t: number, element: number, x: number, y: number, width: number, height: number, fixed: 0 | 1]
+  | [t: number, element: number, absence: AbsenceReason | 'unknown'];
+
+export interface RecordedConditions {
+  t: number;
+  viewport: [width: number, height: number];
+  env?: Omit<Environment, 'pageUrl'>;
+}
+
+/**
+ * Чем закончился клик: `spa` — адрес сменился на нажатый, `spa-other` — на другой,
+ * `stayed` — за секунду перехода не было. Последнее не означает отказ: медленная
+ * загрузка выглядит так же, и её покажет исход следующего просмотра.
+ */
+export type ViewResult = 'spa' | 'spa-other' | 'stayed';
+
+/** Версия 1 содержит только обязательные поля; `kind` исхода и всё необязательное появились в версии 2. */
 export interface RecordedView {
-  v: 1;
+  v: 1 | 2;
+  /** Случайный номер документа и порядковый номер просмотра в нём. */
+  doc?: string;
+  seq?: number;
+  cause?: ViewReport['cause'];
   url: string;
   /** Хеш источника страницы; заполняется при обезличивании. */
   origin?: string;
@@ -45,10 +78,24 @@ export interface RecordedView {
   env?: Omit<Environment, 'pageUrl'>;
   links: RecordedLink[];
   steps: RecordedStep[];
+  /** Элементы-ссылки: номер адреса в `links` для каждого. */
+  elements?: number[];
+  layout?: RecordedLayout[];
+  /** Прокрутка в моменты замеров: переводит координаты документа обратно в экранные. */
+  offsets?: [t: number, x: number, y: number][];
+  /** Такты движка: время и число шагов `steps`, случившихся до такта. */
+  rounds?: [t: number, steps: number][];
+  /** Изменения условий; начальные — в `viewport` и `env`. */
+  conditions?: RecordedConditions[];
   /** Решения политики: время, ссылка, действие, вероятность. */
   decisions: [t: number, link: number, action: SpeculationAction, probability: number][];
-  /** Исход: переход по ссылке страницы (`link` ≥ 0), иной переход (`link` = −1) или закрытие (`url` = null). */
-  outcome: { t: number; url: string | null; link: number };
+  /**
+   * Исход: переход по ссылке страницы (`link` ≥ 0), иной переход (`link` = −1) или уход (`url` = null).
+   * `kind`: `click` — клик, переход ещё не подтверждён; `navigation` — адрес сменился без клика по ссылке;
+   * `unknown` — документ закрыт, причина странице неизвестна, и считать это отказом от ссылок нельзя.
+   */
+  outcome: { t: number; url: string | null; link: number; kind?: 'click' | 'navigation' | 'unknown'; type?: TelemetryMap['navigation']['type'] };
+  result?: ViewResult;
   /** Запись обрезана по `maxSteps`. */
   truncated?: boolean;
 }
@@ -56,6 +103,8 @@ export interface RecordedView {
 export interface TraceRecorderOptions {
   /** Куда отдавать завершённый просмотр. */
   onRecord: (view: RecordedView) => void;
+  /** Чем закончился клик, завершивший уже отданный просмотр. */
+  onResult?: (doc: string, seq: number, result: ViewResult) => void;
   /** Текущее смещение прокрутки [x, y]; по умолчанию — из телеметрии прокрутки. */
   scroll?: () => [number, number];
   viewport?: () => { width: number; height: number };
@@ -67,21 +116,45 @@ export interface TraceRecorderOptions {
 }
 
 /** Виды телеметрии, которые нужны записи. */
-export const RECORDED_TELEMETRY: readonly TelemetryKind[] = ['pointer', 'scroll', 'link-hover', 'link-press', 'link-click'];
+export const RECORDED_TELEMETRY: readonly TelemetryKind[] = ['pointer', 'scroll', 'link-hover', 'link-press', 'link-click', 'link-open'];
+
+type ViewV2 = RecordedView & Required<Pick<RecordedView, 'doc' | 'seq' | 'elements' | 'layout' | 'offsets' | 'rounds' | 'conditions'>>;
+
+interface ElementState {
+  index: number;
+  doc: RectTuple;
+  screen: RectTuple;
+  fixed: 0 | 1;
+}
+
+type RectTuple = [number, number, number, number];
 
 interface Draft {
-  view: RecordedView;
+  view: ViewV2;
   index: Map<string, number>;
+  /** Номер элемента в документе → номер в `view.elements`. */
+  elements: Map<string, number>;
+  present: Map<string, ElementState>;
+  collected?: readonly LinkCandidate[];
+  conditions: string;
 }
 
 export class TraceRecorder {
   private readonly options: TraceRecorderOptions;
   private readonly maxSteps: number;
   private readonly maxLinks: number;
+  private readonly doc = randomId();
+  private seq = 0;
+  /** Текущий просмотр либо, до открытия следующего, события после клика. */
   private current: Draft | null = null;
-  /** Просмотр, завершённый SPA-переходом: его исход приходит после события навигации. */
-  private previous: Draft | null = null;
+  private open = false;
+  private lastEvent?: TelemetryEvent;
+  private clicked: { seq: number; url: string } | null = null;
   private scrollY = 0;
+  private source?: CandidateSource;
+  /** Последний сбор ссылок; источник может вернуть его повторно из кеша. */
+  private measured?: { candidates: readonly LinkCandidate[]; offset: [number, number] };
+  private pending = false;
 
   constructor(options: TraceRecorderOptions) {
     this.options = options;
@@ -93,12 +166,15 @@ export class TraceRecorder {
   attach(engine: { on<K extends keyof EngineEvents>(type: K, listener: (payload: EngineEvents[K]) => void): () => void }): () => void {
     const off = [
       engine.on('telemetry', (event) => this.onTelemetry(event)),
+      engine.on('view', (view) => this.onView(view)),
       engine.on('round', (report) => {
         const draft = this.current;
-        if (!draft || !report.decisions.length) return;
+        if (!draft) return;
+        const t = report.ts - draft.view.start;
+        this.onRound(draft, t);
         for (const d of report.decisions) {
           const link = this.link(draft, d.url);
-          if (link >= 0) draft.view.decisions.push([report.ts - draft.view.start, link, d.action, round3(d.probability)]);
+          if (link >= 0) draft.view.decisions.push([t, link, d.action, round3(d.probability)]);
         }
       }),
       engine.on('feedback', (feedback) => this.onFeedback(feedback)),
@@ -108,21 +184,15 @@ export class TraceRecorder {
 
   /** Обёртка над источником кандидатов: запоминает геометрию измеренных ссылок. */
   wrap(source: CandidateSource): CandidateSource {
+    this.source = source;
     return {
       start: () => source.start?.(),
       stop: () => source.stop?.(),
+      absence: (element) => source.absence?.(element),
       collect: (): LinkCandidate[] => {
         const candidates = source.collect();
-        const draft = this.current;
-        if (draft) {
-          const [sx, sy] = this.offset();
-          for (const c of candidates) {
-            if (!c.rect) continue;
-            const link = this.link(draft, c.url, c.sameOrigin);
-            if (link < 0 || draft.view.links[link].rect) continue;
-            draft.view.links[link].rect = [Math.round(c.rect.x + sx), Math.round(c.rect.y + sy), Math.round(c.rect.width), Math.round(c.rect.height)];
-          }
-        }
+        if (candidates !== this.measured?.candidates) this.measured = { candidates, offset: this.offset() };
+        this.pending = true;
         return candidates;
       },
     };
@@ -132,23 +202,117 @@ export class TraceRecorder {
     return this.options.scroll?.() ?? [0, this.scrollY];
   }
 
-  private begin(url: string, trail: readonly string[], ts: number): void {
-    const viewport = this.options.viewport?.() ?? { width: 0, height: 0 };
-    this.current = {
+  private onView(report: ViewReport): void {
+    if (this.clicked) {
+      const { seq, url } = this.clicked;
+      this.clicked = null;
+      this.options.onResult?.(this.doc, seq, report.cause === 'reopen' ? 'stayed' : report.url === url ? 'spa' : 'spa-other');
+    }
+    const draft = this.open || !this.current ? this.draft(report.url, report.ts) : this.current;
+    const { view } = draft;
+    const shift = report.ts - view.start;
+    for (const step of view.steps) step[1] -= shift;
+    for (const list of [view.layout, view.offsets, view.rounds]) for (const entry of list) entry[0] -= shift;
+    for (const entry of view.conditions) entry.t -= shift;
+    for (const link of view.links) link.sameOrigin = sameOriginOf(link.url, report.url);
+    Object.assign(view, { url: report.url, trail: [...report.trail], start: report.ts, seq: this.seq++, cause: report.cause });
+    this.current = draft;
+    this.open = true;
+  }
+
+  private draft(url: string, ts: number): Draft {
+    const conditions = this.conditions();
+    return {
       view: {
-        v: 1,
+        v: 2,
+        doc: this.doc,
+        seq: -1,
         url,
-        trail: [...trail],
+        trail: [],
         start: ts,
-        viewport: [viewport.width, viewport.height],
-        env: this.options.environment?.(),
+        ...conditions,
         links: [],
         steps: [],
+        elements: [],
+        layout: [],
+        offsets: [],
+        rounds: [],
+        conditions: [],
         decisions: [],
         outcome: { t: 0, url: null, link: -1 },
       },
       index: new Map(),
+      elements: new Map(),
+      present: new Map(),
+      conditions: JSON.stringify(conditions),
     };
+  }
+
+  private conditions(): Omit<RecordedConditions, 't'> {
+    const viewport = this.options.viewport?.() ?? { width: 0, height: 0 };
+    return { viewport: [viewport.width, viewport.height], env: this.options.environment?.() };
+  }
+
+  private onRound(draft: Draft, t: number): void {
+    const conditions = this.conditions();
+    const key = JSON.stringify(conditions);
+    if (key !== draft.conditions) {
+      draft.conditions = key;
+      this.append(draft, draft.view.conditions, { t, ...conditions });
+    }
+    if (this.pending && this.measured) this.onLinks(draft, t, this.measured.candidates, this.measured.offset);
+    this.pending = false;
+    this.append(draft, draft.view.rounds, [t, draft.view.steps.length]);
+  }
+
+  private onLinks(draft: Draft, t: number, candidates: readonly LinkCandidate[], [sx, sy]: [number, number]): void {
+    if (draft.collected === candidates) return;
+    draft.collected = candidates;
+    this.moveTo(draft, t, sx, sy);
+    const gone = new Set(draft.present.keys());
+    for (const c of candidates) {
+      if (!c.rect) continue;
+      const link = this.link(draft, c.url, c.sameOrigin);
+      if (link < 0) continue;
+      const { x, y, width, height } = c.rect;
+      const screen: RectTuple = [Math.round(x), Math.round(y), Math.round(width), Math.round(height)];
+      const doc: RectTuple = [Math.round(x + sx), Math.round(y + sy), screen[2], screen[3]];
+      draft.view.links[link].rect ??= doc;
+
+      const id = elementKey(c.element, c.url);
+      const element = this.element(draft, id, link);
+      gone.delete(id);
+      let before = draft.present.get(id);
+      if (before && before.index !== element) {
+        // У того же элемента сменился адрес.
+        this.append(draft, draft.view.layout, [t, before.index, 'removed']);
+        before = undefined;
+      }
+      if (before && close(before.fixed ? before.screen : before.doc, before.fixed ? screen : doc)) continue;
+      const fixed = before && close(before.screen, screen) ? 1 : 0;
+      draft.present.set(id, { index: element, doc, screen, fixed });
+      this.append(draft, draft.view.layout, [t, element, ...(fixed ? screen : doc), fixed]);
+    }
+    for (const id of gone) {
+      const { index } = draft.present.get(id)!;
+      draft.present.delete(id);
+      const reason = (id[0] === '#' ? this.source?.absence?.(Number(id.slice(1))) : undefined) ?? 'unknown';
+      this.append(draft, draft.view.layout, [t, index, reason]);
+    }
+  }
+
+  private moveTo(draft: Draft, t: number, x: number, y: number): void {
+    const last = draft.view.offsets.at(-1);
+    if (last ? last[1] !== x || last[2] !== y : x !== 0 || y !== 0) this.append(draft, draft.view.offsets, [t, x, y]);
+  }
+
+  private element(draft: Draft, id: string, link: number): number {
+    let element = draft.elements.get(id);
+    if (element === undefined || draft.view.elements[element] !== link) {
+      element = draft.view.elements.push(link) - 1;
+      draft.elements.set(id, element);
+    }
+    return element;
   }
 
   /** Номер ссылки в записи (добавляет новую); −1 — превышен лимит ссылок. */
@@ -164,70 +328,76 @@ export class TraceRecorder {
     return index;
   }
 
-  private push(draft: Draft, step: RecordedStep): void {
-    if (draft.view.steps.length >= this.maxSteps) {
-      draft.view.truncated = true;
-      return;
-    }
-    draft.view.steps.push(step);
+  private append<T>(draft: Draft, list: T[], item: T): void {
+    if (list.length < this.maxSteps) list.push(item);
+    else draft.view.truncated = true;
   }
 
   private onTelemetry(event: TelemetryEvent): void {
-    if (event.kind === 'navigation') {
-      const { url, trail } = event.data;
-      if (this.current && this.current.view.url !== url) this.previous = this.current;
-      this.begin(url, trail, event.ts);
-      return;
-    }
+    this.lastEvent = event;
     if (event.kind === 'scroll') this.scrollY = event.data.y;
+    // Документ выгружается: следующий просмотр (возврат из bfcache) уже не результат клика.
+    if (event.kind === 'lifecycle' && event.data.phase === 'pagehide') this.clicked = null;
     const draft = this.current;
     if (!draft) return;
-    const t = event.ts - draft.view.start;
+    const { view } = draft;
+    const t = event.ts - view.start;
     switch (event.kind) {
       case 'pointer': {
         const [sx, sy] = this.offset();
-        this.push(draft, ['p', t, Math.round(event.data.x + sx), Math.round(event.data.y + sy)]);
+        this.moveTo(draft, t, sx, sy);
+        this.append(draft, view.steps, ['p', t, Math.round(event.data.x + sx), Math.round(event.data.y + sy)]);
         break;
       }
       case 'scroll':
-        this.push(draft, ['s', t, Math.round(event.data.y)]);
+        this.append(draft, view.steps, ['s', t, Math.round(event.data.y)]);
         break;
-      case 'link-hover': {
-        const link = this.link(draft, event.data.url);
-        if (link >= 0) this.push(draft, ['h', t, link, event.data.phase === 'enter' ? 1 : 0]);
+      case 'lifecycle':
+        this.append(draft, view.steps, ['l', t, event.data.phase]);
         break;
-      }
-      case 'link-press': {
+      case 'link-hover':
+      case 'link-press':
+      case 'link-click':
+      case 'link-open': {
         const link = this.link(draft, event.data.url);
-        if (link >= 0) this.push(draft, ['d', t, link]);
-        break;
-      }
-      case 'link-click': {
-        const link = this.link(draft, event.data.url);
-        if (link >= 0) this.push(draft, ['c', t, link]);
+        if (link < 0) break;
+        const { element: raw } = event.data;
+        const element: [] | [number] = raw === undefined ? [] : [this.element(draft, elementKey(raw, event.data.url), link)];
+        if (event.kind === 'link-hover') this.append(draft, view.steps, ['h', t, link, event.data.phase === 'enter' ? 1 : 0, ...element]);
+        else this.append(draft, view.steps, [STEP_CODES[event.kind], t, link, ...element]);
         break;
       }
     }
   }
 
-  private onFeedback(feedback: Feedback): void {
-    const { outcome } = feedback;
-    let draft: Draft | null = null;
-    if (this.previous?.view.url === outcome.pageUrl) {
-      draft = this.previous;
-      this.previous = null;
-    } else if (this.current?.view.url === outcome.pageUrl) {
-      draft = this.current;
-      // Движок открывает новый просмотр той же страницы, если после клика документ не выгрузился.
-      this.begin(draft.view.url, draft.view.trail, outcome.ts);
-    }
-    if (!draft) return;
-    const view = draft.view;
-    view.outcome = { t: Math.max(0, outcome.ts - view.start), url: outcome.url, link: outcome.url === null ? -1 : (draft.index.get(outcome.url) ?? -1) };
-    // Просмотр без единого действия и без перехода ничего не добавляет к данным.
-    if (!view.steps.length && outcome.url === null) return;
+  private onFeedback({ outcome }: Feedback): void {
+    const draft = this.current;
+    if (!draft || !this.open) return;
+    const { view } = draft;
+    const by = this.lastEvent;
+    view.outcome = {
+      t: Math.max(0, outcome.ts - view.start),
+      url: outcome.url,
+      link: outcome.url === null ? -1 : (draft.index.get(outcome.url) ?? -1),
+      kind: outcome.url === null ? 'unknown' : by?.kind === 'navigation' ? 'navigation' : 'click',
+      ...(by?.kind === 'navigation' ? { type: by.data.type } : {}),
+    };
+    this.current = this.draft(view.url, outcome.ts);
+    this.open = false;
+    if (view.outcome.kind === 'click') this.clicked = { seq: view.seq, url: outcome.url! };
     this.options.onRecord(view);
   }
+}
+
+const STEP_CODES = { 'link-press': 'd', 'link-click': 'c', 'link-open': 'o' } as const;
+
+const elementKey = (element: number | undefined, url: string): string => (element === undefined ? url : `#${element}`);
+
+const close = (a: RectTuple, b: RectTuple): boolean => a.every((x, i) => Math.abs(x - b[i]) <= 1);
+
+/** `crypto.randomUUID` недоступен на страницах без HTTPS. */
+function randomId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function sameOriginOf(url: string, pageUrl: string): boolean {

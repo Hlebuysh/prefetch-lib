@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import type { RecordedView } from '../src/index.ts';
 import { parseArgs } from './cursor-data.ts';
 import { median } from './cursor-replay.ts';
-import { traceFromRecord } from './own-traces.ts';
+import { outcomeUnknown, traceFromRecord } from './own-traces.ts';
 import { printReport } from './replay-report.ts';
 
 const args = parseArgs(process.argv.slice(2));
@@ -21,8 +21,9 @@ if (!file) {
 }
 const minLeadMs = Number(args.get('min-lead') ?? 300);
 
-const data = JSON.parse(readFileSync(file, 'utf8')) as { exportedAt?: string; traces?: (RecordedView & { load?: { prefetched: boolean; ttfbMs: number } })[] };
-const records = (data.traces ?? []).filter((r) => r.v === 1).sort((a, b) => a.start - b.start);
+const data = JSON.parse(readFileSync(file, 'utf8')) as { exportedAt?: string; traces?: (RecordedView & { load?: { prefetched: boolean; ttfbMs: number }; exit?: unknown })[] };
+const supported = (data.traces ?? []).filter((r) => r.v === 1 || r.v === 2).sort((a, b) => a.start - b.start);
+const records = supported.filter((r) => !outcomeUnknown(r));
 if (!records.length) {
   console.error('В экспорте нет записей просмотров: включите «Записывать траектории» во всплывающем окне расширения.');
   process.exit(1);
@@ -42,6 +43,7 @@ const ttfb = (prefetched: boolean) => median(withLoad.filter((r) => r.load!.pref
 console.log(`# Воспроизведение собственных записей\n`);
 console.log(`Экспорт: ${file}${data.exportedAt ? ` от ${data.exportedAt.slice(0, 10)}` : ''}`);
 console.log(`Записей: ${all.length} за ${days} дн. на ${sites} сайтах; без движения курсора (исключены): ${all.length - traces.length}`);
+if (supported.length > records.length) console.log(`Исключены просмотры с неизвестным исходом: ${supported.length - records.length}`);
 console.log(`Просмотров с курсором: ${traces.length}; кликом по ссылке закончились ${clicks}; событий курсора: ${pointerSteps}`);
 console.log(`Медиана ссылок с геометрией на странице: ${median(traces.map((t) => t.candidates.length))}`);
 console.log(

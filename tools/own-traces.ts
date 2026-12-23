@@ -30,6 +30,11 @@ function addresses(view: RecordedView): { page: string; links: string[] } {
   };
 }
 
+/** Страница закрылась, и браузер не подтвердил, куда ушли: считать это отказом от ссылок нельзя. */
+export function outcomeUnknown(view: RecordedView & { exit?: unknown }): boolean {
+  return view.outcome.kind === 'unknown' && !view.exit;
+}
+
 /**
  * Трасса воспроизведения из записи просмотра. Кликом считается только клик
  * по ссылке, после которого состоялся переход по ней; переход иначе (SPA,
@@ -49,13 +54,15 @@ export function traceFromRecord(view: RecordedView, id: string): Trace {
   let clicked: string | null = null;
   let hovered: string | null = null;
   for (const step of view.steps) {
+    // Событие между прошлым кликом и открытием просмотра: важно лишь, что курсор уже на ссылке.
+    if (step[1] < 0 && step[0] !== 'h') continue;
     switch (step[0]) {
       case 'p':
         steps.push({ ts: step[1], kind: 'pointer', x: step[2], y: step[3] });
         break;
       case 'h': {
         const url = links[step[2]];
-        steps.push({ ts: step[1], kind: 'link-hover', url, phase: step[3] ? 'enter' : 'leave' });
+        steps.push({ ts: Math.max(0, step[1]), kind: 'link-hover', url, phase: step[3] ? 'enter' : 'leave' });
         hovered = step[3] ? url : null;
         break;
       }

@@ -73,10 +73,10 @@ test('TraceRecorder: курсор и ссылки в координатах до
     ['c', 680, 0],
   ]);
   assert.ok(view.decisions.some(([t, l, action]) => l === 0 && action === 'prefetch' && t >= 400 && t < 680), JSON.stringify(view.decisions));
-  assert.deepEqual(view.outcome, { t: 680, url: B, link: 0 });
+  assert.deepEqual(view.outcome, { t: 680, url: B, link: 0, kind: 'click' });
 });
 
-test('TraceRecorder: SPA-переход завершает предыдущий просмотр, пустые просмотры не записываются', async () => {
+test('TraceRecorder: SPA-переход завершает предыдущий просмотр, пустые просмотры тоже записываются', async () => {
   const { clock, engine, records } = setup();
   await engine.start();
   engine.emit('navigation', { url: A, type: 'load', trail: [] });
@@ -86,11 +86,14 @@ test('TraceRecorder: SPA-переход завершает предыдущий 
   engine.emit('navigation', { url: C, type: 'push', trail: [A] });
   assert.equal(records.length, 1);
   assert.equal(records[0].url, A);
-  assert.deepEqual(records[0].outcome, { t: 100, url: C, link: -1 });
+  assert.deepEqual(records[0].outcome, { t: 100, url: C, link: -1, kind: 'navigation', type: 'push' });
 
   clock.advance(1000);
   engine.emit('lifecycle', { phase: 'pagehide' }); // на C ничего не происходило
-  assert.equal(records.length, 1);
+  assert.equal(records.length, 2);
+  assert.equal(records[1].outcome.kind, 'unknown');
+  assert.deepEqual([records[0].seq, records[1].seq, records[1].cause], [0, 1, 'push']);
+  assert.equal(records[0].doc, records[1].doc);
 });
 
 test('TraceRecorder: обрезка длинной записи', async () => {
