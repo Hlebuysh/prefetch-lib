@@ -19,6 +19,7 @@ import {
   type RecordedView,
   type RegistrySnapshot,
   type StateStore,
+  type ViewResult,
 } from '../../src/index.ts';
 import type { StoredTrace } from './traces.ts';
 
@@ -153,6 +154,7 @@ export type Message =
   | { type: 'feedback'; feedback: Feedback; metrics: MetricsSnapshot }
   | { type: 'page-load'; report: PageLoadReport }
   | { type: 'trace'; view: RecordedView }
+  | { type: 'trace-result'; doc: string; seq: number; result: ViewResult }
   | { type: 'stats' }
   | { type: 'export' }
   | { type: 'reset' };

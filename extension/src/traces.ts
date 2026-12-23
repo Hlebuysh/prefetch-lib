@@ -10,9 +10,16 @@ import type { RecordedView } from '../../src/index.ts';
 
 /** Запись в хранилище: обезличенный просмотр, настройки и факты о загрузке следующей страницы. */
 export interface StoredTrace extends RecordedView {
-  config: { models: string[]; combiner: string; thrift: number; dryRun: boolean; mechanism: string };
+  config: { models: string[]; combiner: string; thrift: number; dryRun: boolean; mechanism: string; version?: string };
   /** Загрузка страницы, на которую перешли (если переход был в этой вкладке). */
   load?: { prefetched: boolean; prerendered: boolean; ttfbMs: number };
+  /**
+   * Уход со страницы, подтверждённый браузером: `t` — мс от конца просмотра, `transition` —
+   * transitionType или `closed`. Нет поля — исход неизвестен (воркер не увидел события).
+   */
+  exit?: { t: number; url: string | null; transition: string; qualifiers: string[] };
+  /** Страницы, открытые отсюда в других вкладках. */
+  opened?: { t: number; url: string }[];
 }
 
 /** Подмножество chrome.storage.StorageArea, которое нужно хранилищу. */

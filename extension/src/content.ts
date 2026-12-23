@@ -55,6 +55,7 @@ async function main(): Promise<void> {
   const recorder = settings.collectTraces
     ? new TraceRecorder({
         onRecord: (view) => send({ type: 'trace', view }),
+        onResult: (doc, seq, result) => send({ type: 'trace-result', doc, seq, result }),
         scroll: () => [scrollX, scrollY],
         viewport: () => ({ width: innerWidth, height: innerHeight }),
         environment: browserEnvironment,

@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { anonymizeAddresses, anonymizeView, type RecordedView } from '../src/recording/trace.ts';
+import { normalizeUrl } from '../src/core/url.ts';
 import type { ExportResponse } from '../extension/src/shared.ts';
 
 const MARKER = 'CANARY-7f3a';
-const url = (path: string): string => `https://${MARKER}.test/${path}?token=${MARKER}`;
+const url = (path: string): string => normalizeUrl(`https://${MARKER}.test/${path}?token=${MARKER}`);
 const A = url('a');
 const B = url('b');
 const SALT = `соль-${MARKER}`;
@@ -43,12 +44,15 @@ test('экспорт расширения: контрольной строки �
     remove: async (keys: string | string[]) => [keys].flat().forEach((k) => delete data[k]),
   });
   const event = { addListener() {} };
+  type Handler = (details: Record<string, unknown>) => void;
+  let committed!: Handler;
+  let created!: Handler;
   type Listener = (message: unknown, sender: unknown, reply: (x: unknown) => void) => boolean;
   let listener!: Listener;
   const g = globalThis as unknown as { chrome?: unknown };
   g.chrome = {
     storage: { local: area(local), session: area({}), onChanged: event },
-    webNavigation: { onCommitted: event, onHistoryStateUpdated: event },
+    webNavigation: { onCommitted: { addListener: (fn: Handler) => (committed = fn) }, onHistoryStateUpdated: event, onCreatedNavigationTarget: { addListener: (fn: Handler) => (created = fn) } },
     tabs: { onRemoved: event },
     runtime: { id: 'self', getManifest: () => ({ version: '9.9.9' }), onMessage: { addListener: (fn: Listener) => (listener = fn) } },
   };
@@ -61,6 +65,9 @@ test('экспорт расширения: контрольной строки �
       type: 'trace',
       view: { v: 1, url: A, trail: [B], start: 0, viewport: [0, 0], links: [{ url: B, sameOrigin: true, rect: null }], steps: [], decisions: [], outcome: { t: 1, url: B, link: 0 } },
     });
+    created({ sourceTabId: 1, url: B, timeStamp: 1 });
+    committed({ tabId: 1, frameId: 0, url: B, timeStamp: 5, transitionType: 'link', transitionQualifiers: [] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const data = (await sent({ type: 'export' })) as ExportResponse;
 
     assert.equal(data.format, 2);
@@ -71,6 +78,9 @@ test('экспорт расширения: контрольной строки �
     assert.ok(retired);
     const [trace] = data.traces;
     assert.equal(markov.counts[trace.url][trace.outcome.url!], 3);
+    assert.deepEqual(trace.exit, { t: 4, url: trace.outcome.url, transition: 'link', qualifiers: [] });
+    assert.deepEqual(trace.opened, [{ t: 1, url: trace.outcome.url }]);
+    assert.equal(trace.config.version, '9.9.9');
 
     // Рабочее состояние не обезличивается: модели нужны настоящие адреса.
     const hello = (await sent({ type: 'hello' })) as { snapshot: { predictors: { markov: { counts: Record<string, unknown> } } } };
@@ -78,6 +88,8 @@ test('экспорт расширения: контрольной строки �
 
     // Примеры обезличиваются ещё до записи на диск.
     await new Promise((resolve) => setTimeout(resolve, 2100));
+    const chunks = Object.entries(local).filter(([key]) => key.startsWith('webprefetch.traces'));
+    assert.ok(chunks.length >= 2 && !JSON.stringify(chunks).includes(MARKER));
     const saved = local['webprefetch.dataset'] as unknown[];
     assert.ok(JSON.stringify(saved[0]).includes(MARKER) && !JSON.stringify(saved[1]).includes(MARKER));
   } finally {

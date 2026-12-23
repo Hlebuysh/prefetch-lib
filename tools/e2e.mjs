@@ -92,7 +92,15 @@ class Cdp {
   send(method, params = {}, sessionId) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${method}: нет ответа за 10 с`));
+      }, 10_000);
+      const settle = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject), method });
       this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
@@ -110,6 +118,97 @@ async function cleanup() {
   for (const child of children) child.kill();
   await sleep(300);
   if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+}
+
+/**
+ * Формат записей на живых событиях браузера: возврат, SPA-переход с отстающим DOM,
+ * клик без перехода, открытие в новой вкладке, уход по адресу. Продолжает основной
+ * сценарий: вкладка стоит на странице каталога, куда пришли кликом.
+ */
+async function traceScenario({ page, evaluate, cdp, extensionId, origin }) {
+  const mouse = (type, x, y, extra = {}) => page('Input.dispatchMouseEvent', { type, x, y, pointerType: 'mouse', ...extra });
+  const click = async (x, y, extra = {}) => {
+    await mouse('mousePressed', x, y, { button: 'left', clickCount: 1, ...extra });
+    await mouse('mouseReleased', x, y, { button: 'left', clickCount: 1, ...extra });
+  };
+  const glide = async (x, y) => {
+    for (let i = 5; i >= 0; i--) {
+      await mouse('mouseMoved', x + i * 30, y + i * 20);
+      await sleep(45);
+    }
+  };
+  // Всплывающее окно открывалось вкладкой: фоновая вкладка не обрабатывает события мыши.
+  await page('Page.bringToFront');
+  // На медленном канале политика отвергла бы любую ссылку, и проверка решений прошла бы вхолостую.
+  await page('Network.enable');
+  await page('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: 1_250_000, uploadThroughput: 1_250_000, connectionType: 'wifi' });
+  await sleep(300);
+  const started = Date.now();
+
+  await evaluate(`addEventListener('pagehide', (e) => { sessionStorage.setItem('e2e-persisted', e.persisted); })`);
+  const { entries, currentIndex } = await page('Page.getNavigationHistory');
+  await page('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+  await waitFor('возврат на главную', () => evaluate(`location.pathname.endsWith('/index.html') && document.readyState === 'complete'`).catch(() => false));
+  await sleep(600);
+
+  await evaluate(`(() => {
+    const box = document.createElement('div');
+    box.id = 'e2e';
+    box.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:300px;background:#fff;z-index:99999';
+    const add = (id, href, top, onclick) => {
+      const a = Object.assign(document.createElement('a'), { id, href, textContent: id, onclick });
+      a.style.cssText = 'position:absolute;left:40px;width:200px;height:40px;top:' + top + 'px';
+      box.append(a);
+    };
+    add('stay', '/demo/e2e-stay', 20, (e) => e.preventDefault());
+    add('spa', '/demo/e2e-spa', 90, (e) => {
+      e.preventDefault();
+      history.pushState(null, '', '/demo/e2e-spa');
+      setTimeout(() => history.replaceState(null, '', '/demo/e2e-spa/overview'), 30);
+      setTimeout(() => document.getElementById('spa').remove(), 300);
+    });
+    add('tab', '/demo/catalog.html?tab', 160, null);
+    document.body.append(box);
+  })()`);
+  await sleep(700);
+  await glide(140, 40);
+  await sleep(300);
+  await click(140, 40);
+  await sleep(1500);
+  await glide(140, 180);
+  await click(140, 180, { modifiers: 2 });
+  await sleep(500);
+  await glide(140, 110);
+  await sleep(300);
+  await click(140, 110);
+  await sleep(1500);
+  await page('Page.navigate', { url: `${origin}/demo/catalog.html?left` });
+  await sleep(3500);
+
+  const stored = await workerEval(cdp, extensionId, 'chrome.storage.local.get(null)');
+  const all = Object.entries(stored).filter(([key]) => /^webprefetch\.traces\.\d+$/.test(key)).flatMap(([, items]) => items);
+  all.sort((a, b) => a.start - b.start);
+  const views = all.filter((v) => v.start > started - 60_000);
+  const spa = views.find((v) => v.result === 'spa');
+  const following = (n) => spa && views.find((v) => v.doc === spa.doc && v.seq === spa.seq + n);
+  const after = following(2);
+  const clicked = views.find((v) => v.outcome.kind === 'click' && v.exit);
+  const back = views.find((v) => v.exit?.qualifiers.includes('forward_back'));
+  const returned = views.filter((v) => v.start > started);
+  const raw = JSON.stringify(all);
+  return [
+    ['версия 2 и сборка в каждой записи', all.length > 0 && all.every((v) => v.v === 2 && v.config.version), `записей ${all.length}`],
+    ['клик подтверждён загрузкой той же страницы', !!clicked && clicked.exit.url === clicked.outcome.url, clicked && `${clicked.exit.transition}, +${Math.round(clicked.exit.t)} мс`],
+    ['уход кнопкой «назад»', back?.outcome.kind === 'unknown', back && back.exit.transition],
+    ['просмотр после возврата', returned[0]?.cause === 'traverse' || returned[0]?.cause === 'load', returned[0]?.cause === 'traverse' ? 'из bfcache' : `новая загрузка: ${returned[0]?.cause}`],
+    ['клик без перехода', views.some((v) => v.result === 'stayed')],
+    ['ссылка открыта в другой вкладке', views.some((v) => v.steps.some((s) => s[0] === 'o') && v.opened?.length === 1)],
+    ['SPA-переход подтверждён', following(1)?.cause === 'push' && after?.cause === 'replace'],
+    ['нажатая ссылка не выбрана на новом экране', !!after && !after.decisions.some(([, link]) => after.links[link].url === spa.outcome.url || after.links[link].url === spa.links[spa.outcome.link]?.url), after && `решений ${after.decisions.length}, тактов ${after.rounds.length}, канал ${(after.conditions.at(-1) ?? after).env?.downlinkMbps} Мбит/с`],
+    ['исчезнувшая ссылка отмечена', !!after?.layout.some((e) => e[2] === 'removed')],
+    ['уход по адресу', !!after?.exit && after.outcome.kind === 'unknown', after?.exit?.transition],
+    ['адреса обезличены', !raw.includes('localhost') && !raw.includes('e2e-') && !raw.includes('://')],
+  ];
 }
 
 async function main() {
@@ -279,6 +378,8 @@ async function main() {
     popup = JSON.parse(popupResult.value ?? 'null');
   }
 
+  const scenario = extensionId ? await traceScenario({ page, evaluate, cdp, extensionId, origin }) : null;
+
   cdp.close();
 
   // 5. Отчёт.
@@ -326,6 +427,10 @@ async function main() {
         : `Запись просмотра: НЕ найдена (записей ${chunks.length}; collectTraces = ${stored?.['webprefetch.settings']?.collectTraces}; ключи: ${Object.keys(stored ?? {}).join(', ')})`,
     );
     feedbackOk &&= !!trace && trace.steps.length > 0 && trace.load?.prefetched === true && anonymous;
+    for (const [name, passed, detail] of scenario) {
+      console.log(`Сценарий записи — ${name}: ${passed ? 'да' : 'НЕТ'}${detail ? ` (${detail})` : ''}`);
+      feedbackOk &&= passed;
+    }
   }
   console.log('');
   const ok = prefetchSeenMs !== null && servedFromPrefetch && nav.ttfbMs < htmlDelayMs / 2 && feedbackOk;

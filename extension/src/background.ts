@@ -33,6 +33,7 @@ import {
   type Settings,
   type StatsResponse,
 } from './shared.ts';
+import { ExitTracker } from './exits.ts';
 import { TraceStore, type TraceRef } from './traces.ts';
 
 const MAX_TRAIL = 8;
@@ -62,6 +63,10 @@ let dataset: Feedback[] = [];
 let trails: Record<string, string[]> = {};
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 const traces = new TraceStore(chrome.storage.local, { prefix: KEYS.traces });
+const exits = new ExitTracker(async (ref, patch) => {
+  await traces.patch(ref, patch);
+  scheduleSave();
+});
 /** Соль для хешей адресов: случайная, создаётся при установке и не покидает расширение. */
 let salt = '';
 /** Последний записанный просмотр по вкладкам — ждёт отчёта о загрузке страницы перехода. */
@@ -114,6 +119,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ───────────────────────────── Навигация ─────────────────────────────
 
+const hashed = (url: string): Promise<string> => anonymizeAddresses(normalizeUrl(url), salt);
+
+async function onExit(tabId: number, ts: number, url: string | null, transition: string, qualifiers: string[]): Promise<void> {
+  await ready;
+  if (!settings.collectTraces) return;
+  await exits.onExit(tabId, { ts, url: url && /^https?:/.test(url) ? await hashed(url) : null, transition, qualifiers });
+}
+
 async function onNavigation(tabId: number, rawUrl: string, type: TelemetryMap['navigation']['type'], fresh: boolean): Promise<void> {
   if (!/^https?:/.test(rawUrl)) return;
   await ready;
@@ -129,7 +142,9 @@ async function onNavigation(tabId: number, rawUrl: string, type: TelemetryMap['n
 }
 
 chrome.webNavigation.onCommitted.addListener((details) => {
-  if (details.frameId !== 0 || details.transitionType === 'reload') return;
+  if (details.frameId !== 0) return;
+  if (details.documentLifecycle !== 'prerender') void onExit(details.tabId, details.timeStamp, details.url, details.transitionType, details.transitionQualifiers);
+  if (details.transitionType === 'reload') return;
   const traverse = details.transitionQualifiers.includes('forward_back');
   void onNavigation(details.tabId, details.url, traverse ? 'traverse' : 'load', FRESH_START.has(details.transitionType));
 });
@@ -139,7 +154,15 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
   if (details.frameId === 0) void onNavigation(details.tabId, details.url, 'push', false);
 });
 
+chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
+  if (!/^https?:/.test(details.url)) return;
+  void ready.then(async () => {
+    if (settings.collectTraces) await exits.onOpened(details.sourceTabId, { ts: details.timeStamp, url: await hashed(details.url) });
+  });
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void onExit(tabId, Date.now(), null, 'closed', []);
   void ready.then(() => {
     delete trails[String(tabId)];
     void chrome.storage.session.set({ [KEYS.trails]: trails });
@@ -172,13 +195,18 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     case 'trace': {
       if (!settings.collectTraces) return false;
       const enabled = Object.entries(settings.models).filter(([, on]) => on).map(([key]) => key);
-      const config = { models: enabled, combiner: settings.combiner, thrift: settings.thrift, dryRun: settings.dryRun, mechanism: settings.mechanism };
+      const config = { models: enabled, combiner: settings.combiner, thrift: settings.thrift, dryRun: settings.dryRun, mechanism: settings.mechanism, version: chrome.runtime.getManifest().version };
       const ref = anonymizeView(message.view, salt).then((view) => traces.add({ ...view, config }));
       // Ожидание регистрируется до первого await: отчёт новой страницы может прийти раньше, чем закончится хеширование.
       const tabId = sender.tab?.id;
       if (tabId !== undefined && message.view.outcome.url !== null) awaitingLoad.set(tabId, { url: message.view.outcome.url, ref });
+      if (tabId !== undefined) await exits.onTrace(tabId, message.view, ref);
       await ref;
       scheduleSave();
+      return true;
+    }
+    case 'trace-result': {
+      if (sender.tab?.id !== undefined) await exits.onResult(sender.tab.id, message.doc, message.seq, message.result);
       return true;
     }
     case 'page-load': {
@@ -235,6 +263,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       stats = { metrics: emptyMetrics(), loads: emptyLoads() };
       dataset = [];
       awaitingLoad.clear();
+      exits.clear();
       await traces.clear();
       await save();
       return true;
