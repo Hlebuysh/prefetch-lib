@@ -55,6 +55,7 @@ export { DomExecutor, RecordingExecutor, type DomExecutorOptions } from './execu
 // Запись просмотров для офлайн-анализа
 export {
   TraceRecorder,
+  anonymizeAddresses,
   anonymizeView,
   RECORDED_TELEMETRY,
   type RecordedView,

@@ -247,12 +247,7 @@ const round3 = (x: number): number => Math.round(x * 1000) / 1000;
  * и анализу, — а сами адреса без соли восстановить нельзя.
  */
 export async function anonymizeView(view: RecordedView, salt: string): Promise<RecordedView> {
-  const cache = new Map<string, Promise<string>>();
-  const hash = (value: string): Promise<string> => {
-    let promise = cache.get(value);
-    if (!promise) cache.set(value, (promise = digest(`${salt}\n${value}`)));
-    return promise;
-  };
+  const hash = hasher(salt);
   const originOf = (url: string): string => {
     try {
       return new URL(url).origin;
@@ -268,6 +263,35 @@ export async function anonymizeView(view: RecordedView, salt: string): Promise<R
     view.outcome.url === null ? Promise.resolve(null) : hash(view.outcome.url),
   ]);
   return { ...view, url, origin, trail, links, outcome: { ...view.outcome, url: outcomeUrl } };
+}
+
+/**
+ * Обезличивание произвольного JSON-значения: каждая строка с адресом заменяется
+ * тем же хешем, что в `anonymizeView`. Ключи объектов тоже проверяются: в
+ * состоянии марковской модели адреса лежат именно там, по нескольку через «\n».
+ */
+export async function anonymizeAddresses<T>(value: T, salt: string): Promise<T> {
+  const hash = hasher(salt);
+  const text = async (s: string): Promise<string> =>
+    s.includes('://') ? (await Promise.all(s.split('\n').map((part) => (part.includes('://') ? hash(part) : part)))).join('\n') : s;
+  const walk = async (node: unknown): Promise<unknown> => {
+    if (typeof node === 'string') return text(node);
+    if (Array.isArray(node)) return node.some(needsWalk) ? Promise.all(node.map(walk)) : node;
+    if (node === null || typeof node !== 'object') return node;
+    return Object.fromEntries(await Promise.all(Object.entries(node).map(async ([k, v]) => [await text(k), needsWalk(v) ? await walk(v) : v])));
+  };
+  return (await walk(value)) as T;
+}
+
+const needsWalk = (x: unknown): boolean => typeof x === 'string' || (typeof x === 'object' && x !== null);
+
+function hasher(salt: string): (value: string) => Promise<string> {
+  const cache = new Map<string, Promise<string>>();
+  return (value) => {
+    let promise = cache.get(value);
+    if (!promise) cache.set(value, (promise = digest(`${salt}\n${value}`)));
+    return promise;
+  };
 }
 
 async function digest(text: string): Promise<string> {

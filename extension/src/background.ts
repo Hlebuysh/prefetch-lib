@@ -9,6 +9,7 @@
 import {
   HedgeCombiner,
   MarkovPredictor,
+  anonymizeAddresses,
   anonymizeView,
   emptyMetrics,
   mergeMetrics,
@@ -21,6 +22,7 @@ import {
   type TelemetryMap,
 } from '../../src/index.ts';
 import {
+  EXPORT_FORMAT,
   KEYS,
   buildRegistry,
   loadSettings,
@@ -161,7 +163,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       registry.learn(message.feedback);
       stats.metrics = mergeMetrics(stats.metrics, message.metrics);
       if (settings.collectDataset) {
-        dataset.push(message.feedback);
+        dataset.push(await anonymizeAddresses(message.feedback, salt));
         if (dataset.length > MAX_DATASET) dataset.splice(0, dataset.length - MAX_DATASET);
       }
       scheduleSave();
@@ -216,6 +218,8 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     }
     case 'export': {
       const response: ExportResponse = {
+        format: EXPORT_FORMAT,
+        extensionVersion: chrome.runtime.getManifest().version,
         exportedAt: new Date().toISOString(),
         settings,
         models: registry.exportState(),
@@ -224,7 +228,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
         dataset,
         traces: await traces.all(),
       };
-      return response;
+      return anonymizeAddresses(response, salt);
     }
     case 'reset': {
       registry.reset();

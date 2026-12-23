@@ -182,13 +182,18 @@ export interface StatsResponse {
   markovContexts: number;
 }
 
+/** Версия формата экспорта; 2 — обезличены все разделы, а не только `traces`. */
+export const EXPORT_FORMAT = 2;
+
 export interface ExportResponse {
+  format: typeof EXPORT_FORMAT;
+  extensionVersion: string;
   exportedAt: string;
   settings: Settings;
   models: RegistrySnapshot;
   metrics: MetricsSnapshot;
   loads: LoadStats;
   dataset: Feedback[];
-  /** Записанные просмотры (адреса обезличены). */
+  /** Записанные просмотры. */
   traces: StoredTrace[];
 }
