@@ -30,9 +30,22 @@ function addresses(view: RecordedView): { page: string; links: string[] } {
   };
 }
 
-/** Страница закрылась, и браузер не подтвердил, куда ушли: считать это отказом от ссылок нельзя. */
-export function outcomeUnknown(view: RecordedView & { exit?: unknown }): boolean {
-  return view.outcome.kind === 'unknown' && !view.exit;
+type ConfirmedView = RecordedView & { exit?: { url: string | null; qualifiers: string[] } };
+
+/**
+ * Просмотры, которые нельзя считать отказом от ссылок: страница закрылась, а браузер
+ * не подтвердил, куда ушли, либо человек лишь ждал медленной загрузки уже нажатой ссылки.
+ */
+export function withoutVerdict<T extends ConfirmedView>(views: readonly T[]): Set<T> {
+  const byId = new Map(views.map((v) => [`${v.doc}:${v.seq}`, v]));
+  return new Set(
+    views.filter((v) => {
+      if (v.outcome.kind !== 'unknown') return false;
+      if (!v.exit) return true;
+      const before = v.cause === 'reopen' ? byId.get(`${v.doc}:${v.seq! - 1}`) : undefined;
+      return !!before && (v.exit.url === before.outcome.url || v.exit.qualifiers.includes('server_redirect'));
+    }),
+  );
 }
 
 /**

@@ -82,3 +82,18 @@ test('TraceStore: старые порции вытесняются, очистк
   assert.equal(area.data.size, 0);
   assert.equal(store.size, 0);
 });
+
+test('TraceStore: одновременные дополнения сохранённой порции не затирают друг друга', async () => {
+  const store = new TraceStore(new FakeArea());
+  await store.load();
+  const ref = store.add(trace(0));
+  for (let i = 1; i < 100; i++) store.add(trace(i));
+  await store.save();
+  await Promise.all([
+    store.patch(ref, { result: 'stayed' }),
+    store.patch(ref, { exit: { t: 1, url: null, transition: 'closed', qualifiers: [] } }),
+  ]);
+  const [first] = await store.all();
+  assert.equal(first.result, 'stayed');
+  assert.equal(first.exit?.transition, 'closed');
+});

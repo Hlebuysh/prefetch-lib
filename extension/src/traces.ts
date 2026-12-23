@@ -53,6 +53,7 @@ export class TraceStore {
   private readonly loaded = new Map<number, StoredTrace[]>();
   private readonly dirty = new Set<number>();
   private metaDirty = false;
+  private patching: Promise<void> = Promise.resolve();
 
   constructor(area: KeyValueArea, options: { prefix?: string; maxChunks?: number } = {}) {
     this.area = area;
@@ -110,11 +111,16 @@ export class TraceStore {
       this.dirty.add(ref.chunk);
       return;
     }
-    const key = this.key(ref.chunk);
-    const items = (await this.area.get(key))[key] as StoredTrace[] | undefined;
-    if (!items?.[ref.index]) return; // порция уже вытеснена
-    Object.assign(items[ref.index], patch);
-    await this.area.set({ [key]: items });
+    // Порция читается и пишется целиком: одновременные дополнения затирали бы друг друга.
+    const patched = this.patching.then(async () => {
+      const key = this.key(ref.chunk);
+      const items = (await this.area.get(key))[key] as StoredTrace[] | undefined;
+      if (!items?.[ref.index]) return; // порция уже вытеснена
+      Object.assign(items[ref.index], patch);
+      await this.area.set({ [key]: items });
+    });
+    this.patching = patched.catch(() => {});
+    await patched;
   }
 
   async save(): Promise<void> {

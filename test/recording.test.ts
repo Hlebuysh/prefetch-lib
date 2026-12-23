@@ -11,7 +11,7 @@ import type { Sensor, TelemetryEmit } from '../src/types.ts';
 import { FakeClock, link, page } from './helpers.ts';
 import { createPointerPredictor } from '../src/predictors/pointer.ts';
 import { replay } from '../tools/cursor-replay.ts';
-import { syntheticUrl, traceFromRecord } from '../tools/own-traces.ts';
+import { syntheticUrl, traceFromRecord, withoutVerdict } from '../tools/own-traces.ts';
 
 const A = page('/a');
 const B = page('/b');
@@ -186,4 +186,15 @@ test('Запись → обезличивание → трасса воспро�
 
 test('syntheticUrl: хеши с разным регистром дают разные хосты', () => {
   assert.notEqual(new URL(syntheticUrl('a', 'AAAAAAAAAAAAAAAA')).host, new URL(syntheticUrl('a', 'aaaaaaaaaaaaaaaa')).host);
+});
+
+test('withoutVerdict: потеря наблюдения и ожидание нажатой ссылки — не отказ, уход по адресу — отказ', () => {
+  const view = (seq: number, cause: 'load' | 'reopen', kind: 'click' | 'unknown', url: string | null, exit?: string) =>
+    ({ doc: 'd', seq, cause, outcome: { t: 1, url, link: -1, kind }, ...(exit ? { exit: { url: exit, qualifiers: [] } } : {}) }) as unknown as RecordedView;
+  const clicked = view(0, 'load', 'click', B);
+  const waiting = view(1, 'reopen', 'unknown', null, B);
+  const elsewhere = view(1, 'reopen', 'unknown', null, C);
+  const lost = view(5, 'load', 'unknown', null);
+  assert.deepEqual([...withoutVerdict([clicked, waiting, lost])], [waiting, lost]);
+  assert.equal(withoutVerdict([clicked, elsewhere]).size, 0);
 });

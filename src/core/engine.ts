@@ -237,7 +237,7 @@ export class PrefetchEngine {
         if (this.view && !this.view.resolved && changed) this.resolve(url, event.ts);
         if (changed || this.view!.resolved) {
           this.openView(url, [...trail, url], event.ts, event.data.type);
-          if (changed) this.forgetPress(event.ts);
+          if (changed || event.data.type === 'traverse') this.forgetPress(event.ts);
         }
         break;
       }

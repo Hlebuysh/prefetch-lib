@@ -56,6 +56,8 @@ export class LinkInteractionSensor implements Sensor {
     const onLeave = (event: PointerEvent) => {
       if (event.target === document.documentElement) setHovered(null);
     };
+    // Страница может вернуться из bfcache, а курсор к тому времени уже в другом месте.
+    const onHide = () => setHovered(null);
     const onFocusIn = (event: FocusEvent) => setHovered(anchorOf(event.target));
     const onFocusOut = () => setHovered(null);
     const onDown = (event: PointerEvent) => {
@@ -76,6 +78,7 @@ export class LinkInteractionSensor implements Sensor {
     const opts = { passive: true, capture: true } as const;
     document.addEventListener('pointerover', onOver, opts);
     document.documentElement.addEventListener('pointerleave', onLeave, opts);
+    addEventListener('pagehide', onHide);
     document.addEventListener('focusin', onFocusIn, opts);
     document.addEventListener('focusout', onFocusOut, opts);
     document.addEventListener('pointerdown', onDown, opts);
@@ -84,6 +87,7 @@ export class LinkInteractionSensor implements Sensor {
     this.stopFn = () => {
       document.removeEventListener('pointerover', onOver, opts);
       document.documentElement.removeEventListener('pointerleave', onLeave, opts);
+      removeEventListener('pagehide', onHide);
       document.removeEventListener('focusin', onFocusIn, opts);
       document.removeEventListener('focusout', onFocusOut, opts);
       document.removeEventListener('pointerdown', onDown, opts);

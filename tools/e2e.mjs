@@ -120,12 +120,27 @@ async function cleanup() {
   if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 }
 
+/** Первый просмотр чистого профиля начинается с необученных моделей, поэтому повторим точно. */
+async function replayFirst(view, stored) {
+  const { replayViews, addressBook } = await import('./view-replay.ts');
+  const { buildRegistry, DEFAULT_SETTINGS } = await import('../extension/src/shared.ts');
+  const { UtilityPolicy } = await import('../src/index.ts');
+  const settings = { ...DEFAULT_SETTINGS, ...stored };
+  const policy = new UtilityPolicy({ thrift: settings.thrift, actions: ['preconnect', 'prefetch'] });
+  const [decisions] = await replayViews([view], { registry: buildRegistry(settings), policy });
+  const address = addressBook([view]);
+  const expected = view.decisions.map(([t, link, action, probability]) => ({ t, url: address(view.links[link].url), action, probability }));
+  const same = expected.length > 0 && JSON.stringify(decisions) === JSON.stringify(expected);
+  if (!same) console.log('Записано:', expected, 'повторено:', decisions);
+  return { same, count: expected.length };
+}
+
 /**
  * Формат записей на живых событиях браузера: возврат, SPA-переход с отстающим DOM,
  * клик без перехода, открытие в новой вкладке, уход по адресу. Продолжает основной
  * сценарий: вкладка стоит на странице каталога, куда пришли кликом.
  */
-async function traceScenario({ page, evaluate, cdp, extensionId, origin }) {
+async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetId }) {
   const mouse = (type, x, y, extra = {}) => page('Input.dispatchMouseEvent', { type, x, y, pointerType: 'mouse', ...extra });
   const click = async (x, y, extra = {}) => {
     await mouse('mousePressed', x, y, { button: 'left', clickCount: 1, ...extra });
@@ -183,7 +198,9 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin }) {
   await click(140, 110);
   await sleep(1500);
   await page('Page.navigate', { url: `${origin}/demo/catalog.html?left` });
-  await sleep(3500);
+  await sleep(1500);
+  await cdp.send('Target.closeTarget', { targetId });
+  await sleep(2600);
 
   const stored = await workerEval(cdp, extensionId, 'chrome.storage.local.get(null)');
   const all = Object.entries(stored).filter(([key]) => /^webprefetch\.traces\.\d+$/.test(key)).flatMap(([, items]) => items);
@@ -196,6 +213,7 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin }) {
   const back = views.find((v) => v.exit?.qualifiers.includes('forward_back'));
   const returned = views.filter((v) => v.start > started);
   const raw = JSON.stringify(all);
+  const replayed = await replayFirst(all[0], stored['webprefetch.settings']);
   return [
     ['версия 2 и сборка в каждой записи', all.length > 0 && all.every((v) => v.v === 2 && v.config.version), `записей ${all.length}`],
     ['клик подтверждён загрузкой той же страницы', !!clicked && clicked.exit.url === clicked.outcome.url, clicked && `${clicked.exit.transition}, +${Math.round(clicked.exit.t)} мс`],
@@ -207,6 +225,8 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin }) {
     ['нажатая ссылка не выбрана на новом экране', !!after && !after.decisions.some(([, link]) => after.links[link].url === spa.outcome.url || after.links[link].url === spa.links[spa.outcome.link]?.url), after && `решений ${after.decisions.length}, тактов ${after.rounds.length}, канал ${(after.conditions.at(-1) ?? after).env?.downlinkMbps} Мбит/с`],
     ['исчезнувшая ссылка отмечена', !!after?.layout.some((e) => e[2] === 'removed')],
     ['уход по адресу', !!after?.exit && after.outcome.kind === 'unknown', after?.exit?.transition],
+    ['закрытие вкладки', all.at(-1).exit?.transition === 'closed' && all.at(-1).outcome.kind === 'unknown'],
+    ['решения первого просмотра повторены по записи', replayed.same, `${replayed.count} за ${all[0].rounds.length} тактов`],
     ['адреса обезличены', !raw.includes('localhost') && !raw.includes('e2e-') && !raw.includes('://')],
   ];
 }
@@ -378,7 +398,7 @@ async function main() {
     popup = JSON.parse(popupResult.value ?? 'null');
   }
 
-  const scenario = extensionId ? await traceScenario({ page, evaluate, cdp, extensionId, origin }) : null;
+  const scenario = extensionId ? await traceScenario({ page, evaluate, cdp, extensionId, origin, targetId }) : null;
 
   cdp.close();
 

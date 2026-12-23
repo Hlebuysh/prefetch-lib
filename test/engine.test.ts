@@ -271,3 +271,17 @@ test('клик без перехода: нажатие перед переотк
   clock.advance(500);
   assert.deepEqual(executor.executed.map((d) => d.url), [C]);
 });
+
+test('быстрый возврат на ту же страницу: нажатие, которым ушли, не предлагается', async () => {
+  const { engine, executor, clock } = setup({ predictors: [new HoverHeuristicPredictor()] });
+  await engine.start();
+  engine.emit('navigation', { url: A, type: 'load', trail: [] });
+  engine.emit('link-press', { url: C });
+  engine.emit('link-click', { url: C });
+  engine.emit('lifecycle', { phase: 'pagehide' });
+  clock.advance(400);
+  executor.executed.length = 0;
+  engine.emit('navigation', { url: A, type: 'traverse', trail: [] });
+  clock.advance(2000);
+  assert.equal(executor.executed.length, 0);
+});
