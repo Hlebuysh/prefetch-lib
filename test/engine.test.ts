@@ -238,3 +238,36 @@ test('нажатие с предыдущего экрана не порожда�
   clock.advance(200);
   assert.deepEqual(executor.executed.map((d) => d.url), [C]);
 });
+
+test('ссылка, по которой ушли с экрана, не предлагается до нового взаимодействия', async () => {
+  // Модель курсора в упрощённом виде: указатель всё ещё над старой ссылкой.
+  const cursor: Predictor = { id: 'cursor', predict: () => [{ url: C, probability: 0.9 }] };
+  for (const [kind, data] of [
+    ['link-hover', { url: C, phase: 'enter' }],
+    ['link-press', { url: C }],
+  ] as const) {
+    const { engine, executor, visit, clock } = setup({ predictors: [cursor] });
+    await engine.start();
+    visit(A);
+    executor.executed.length = 0;
+    engine.emit('link-press', { url: C });
+    visit(page('/redirect'), 50); // промежуточный адрес, затем replace
+    visit(B, 2000);
+    assert.equal(executor.executed.length, 0, kind);
+
+    engine.emit(kind, data);
+    clock.advance(300);
+    assert.deepEqual(executor.executed.map((d) => d.url), [C], kind);
+  }
+});
+
+test('клик без перехода: нажатие перед переоткрытием просмотра не теряется', async () => {
+  const { engine, executor, visit, clock } = setup({ predictors: [new HoverHeuristicPredictor()] });
+  await engine.start();
+  visit(A);
+  engine.emit('link-click', { url: B });
+  clock.advance(950);
+  engine.emit('link-press', { url: C });
+  clock.advance(500);
+  assert.deepEqual(executor.executed.map((d) => d.url), [C]);
+});

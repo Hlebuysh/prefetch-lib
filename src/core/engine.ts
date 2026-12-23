@@ -69,10 +69,14 @@ interface View {
   startTs: number;
   resolved: boolean;
   ledger: Map<string, SpeculationRecord>;
+  /** Ссылка, нажатием на которую ушли с прошлого экрана; не предлагается до нового взаимодействия с ней. */
+  leftBy?: string;
 }
 
 /** Эти события нужны самому движку независимо от состава моделей. */
 const CORE_KINDS: readonly TelemetryKind[] = ['navigation', 'link-click', 'lifecycle'];
+
+const PRESS_TTL_MS = 1000;
 
 const systemClock: Clock = {
   now: () => Date.now(),
@@ -114,6 +118,7 @@ export class PrefetchEngine {
   private readonly running = new Set<Sensor>();
   private readonly listeners = new Map<keyof EngineEvents, Set<(payload: never) => void>>();
   private view?: View;
+  private lastPress?: TelemetryEvent<'link-press'>;
   private started = false;
   private timer: unknown;
   private reopenTimer: unknown;
@@ -211,7 +216,10 @@ export class PrefetchEngine {
         const { url, trail } = event.data;
         const changed = !this.view || this.view.url !== url;
         if (this.view && !this.view.resolved && changed) this.resolve(url, event.ts);
-        if (changed || this.view!.resolved) this.openView(url, [...trail, url], event.ts);
+        if (changed || this.view!.resolved) {
+          this.openView(url, [...trail, url], event.ts);
+          if (changed) this.forgetPress(event.ts);
+        }
         break;
       }
       case 'link-click': {
@@ -233,8 +241,23 @@ export class PrefetchEngine {
         return;
       }
     }
+    if (event.kind === 'link-press' || (event.kind === 'link-hover' && event.data.phase === 'enter')) {
+      if (this.view?.leftBy === event.data.url) this.view.leftBy = undefined;
+    }
     this.lastActivityTs = this.clock.now();
     this.schedule();
+  }
+
+  /**
+   * Нажатие относится к прошлому экрану. В SPA адрес меняется раньше DOM: курсор ещё
+   * стоит на нажатой ссылке, и её снова выбрали бы модели курсора и наведения.
+   * Нажатие запоминается отдельно, потому что за одним переходом может следовать `replace`.
+   */
+  private forgetPress(ts: number): void {
+    const press = this.telemetry.last('link-press') ?? this.lastPress;
+    this.telemetry.clear('link-press');
+    this.lastPress = press;
+    if (press && ts - press.ts < PRESS_TTL_MS) this.view!.leftBy = press.data.url;
   }
 
   private openView(url: string, history: string[], ts: number): void {
@@ -242,7 +265,6 @@ export class PrefetchEngine {
     this.reopenTimer = undefined;
     this.executor.reset();
     this.rounds.clear();
-    this.telemetry.clear('link-press');
     this.view = { url, history, startTs: ts, resolved: false, ledger: new Map() };
   }
 
@@ -280,7 +302,7 @@ export class PrefetchEngine {
 
     const active = new Map<string, SpeculationAction>();
     for (const [url, record] of view.ledger) active.set(url, record.action);
-    const decisions = view.resolved ? [] : this.policy.decide(scored, { ...this.environment(), pageUrl: view.url }, active);
+    const decisions = view.resolved ? [] : this.policy.decide(scored.filter((s) => s.url !== view.leftBy), { ...this.environment(), pageUrl: view.url }, active);
     for (const d of decisions) {
       view.ledger.set(d.url, { action: d.action, ts: now, probability: d.probability });
       this.metrics.recordSpeculation(d.action);
