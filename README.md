@@ -96,6 +96,7 @@ npm run build
 
 ```bash
 npm run own:replay -- --file webprefetch-2026-12-01.json
+npm run own:lead -- --file webprefetch-2026-12-01.json     # запас времени: поле и стенд
 ```
 
 Чтобы посмотреть на работу расширения на сайте без библиотеки, запустите демо-сервер с флагом `--plain`:

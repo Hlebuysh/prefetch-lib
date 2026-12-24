@@ -120,19 +120,19 @@ async function cleanup() {
   if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 }
 
-/** Первый просмотр чистого профиля начинается с необученных моделей, поэтому повторим точно. */
-async function replayFirst(view, stored) {
-  const { replayViews, addressBook } = await import('./view-replay.ts');
-  const { buildRegistry, DEFAULT_SETTINGS } = await import('../extension/src/shared.ts');
-  const { UtilityPolicy } = await import('../src/index.ts');
-  const settings = { ...DEFAULT_SETTINGS, ...stored };
-  const policy = new UtilityPolicy({ thrift: settings.thrift, actions: ['preconnect', 'prefetch'] });
-  const [decisions] = await replayViews([view], { registry: buildRegistry(settings), policy });
-  const address = addressBook([view]);
-  const expected = view.decisions.map(([t, link, action, probability]) => ({ t, url: address(view.links[link].url), action, probability }));
-  const same = expected.length > 0 && JSON.stringify(decisions) === JSON.stringify(expected);
-  if (!same) console.log('Записано:', expected, 'повторено:', decisions);
-  return { same, count: expected.length };
+/** Профиль чистый, а зерно случайности берётся из записи, поэтому повторяются решения всех вкладок и просмотров. */
+async function replayRecorded(traces, settings) {
+  const { replayField } = await import('./field-replay.ts');
+  const { agreement, recordedDecisions } = await import('./lead.ts');
+  const { views, decisions } = await replayField(traces, { settings });
+  const recorded = recordedDecisions(views);
+  const result = agreement(recorded, decisions);
+  const same = result.recorded > 0 && result.sameMoment === result.recorded && result.repeated === result.recorded;
+  if (!same) {
+    const brief = (rows) => rows.map((d) => `${d.t} ${d.action} ${d.probability} …${d.url.slice(-6)}`).join('; ');
+    views.forEach((v, i) => console.log(`  ${v.doc}#${v.seq} ${v.cause}: записано [${brief(recorded[i])}], повторено [${brief(decisions[i])}]`));
+  }
+  return { same, ...result };
 }
 
 /**
@@ -213,7 +213,7 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
   const back = views.find((v) => v.exit?.qualifiers.includes('forward_back'));
   const returned = views.filter((v) => v.start > started);
   const raw = JSON.stringify(all);
-  const replayed = await replayFirst(all[0], stored['webprefetch.settings']);
+  const replayed = await replayRecorded(all, stored['webprefetch.settings']);
   return [
     ['версия 2 и сборка в каждой записи', all.length > 0 && all.every((v) => v.v === 2 && v.config.version), `записей ${all.length}`],
     ['клик подтверждён загрузкой той же страницы', !!clicked && clicked.exit.url === clicked.outcome.url, clicked && `${clicked.exit.transition}, +${Math.round(clicked.exit.t)} мс`],
@@ -226,7 +226,7 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
     ['исчезнувшая ссылка отмечена', !!after?.layout.some((e) => e[2] === 'removed')],
     ['уход по адресу', !!after?.exit && after.outcome.kind === 'unknown', after?.exit?.transition],
     ['закрытие вкладки', all.at(-1).exit?.transition === 'closed' && all.at(-1).outcome.kind === 'unknown'],
-    ['решения первого просмотра повторены по записи', replayed.same, `${replayed.count} за ${all[0].rounds.length} тактов`],
+    ['решения всех просмотров повторены по записи', replayed.same, `${replayed.sameMoment} из ${replayed.recorded}`],
     ['адреса обезличены', !raw.includes('localhost') && !raw.includes('e2e-') && !raw.includes('://')],
   ];
 }
