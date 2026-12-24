@@ -120,11 +120,31 @@ async function cleanup() {
   if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 }
 
+/** Обученное воркером состояние против полученного на стенде: веса и счётчики переходов. */
+async function compareModels(replayed, { predictors, salt }) {
+  const { anonymizeAddresses } = await import('../src/index.ts');
+  const stored = await anonymizeAddresses(predictors, salt);
+  const bare = (counts) => {
+    const hash = (key) => key.split('\n').map((url) => url.slice(url.lastIndexOf('/') + 1)).join('+');
+    return Object.entries(counts).flatMap(([from, row]) => Object.entries(row).map(([to, n]) => `${hash(from)}>${hash(to)}=${n}`)).sort();
+  };
+  const [a, b] = [bare(stored.markov.counts), bare(replayed.markov.counts)];
+  // Координаты в записи округлены до пикселя, поэтому веса сравниваются с допуском, а число примеров — точно.
+  const different = ['geometry', 'pointer'].flatMap((id) => {
+    const [x, y] = [stored[id].model, replayed[id].model];
+    const gap = Math.max(...[x.b, ...x.w].map((w, i) => Math.abs(w - [y.b, ...y.w][i]) / Math.max(1, Math.abs(w))));
+    return x.n === y.n && gap <= 0.01 ? [] : [`${id}: примеров ${x.n} и ${y.n}, веса до ${(gap * 100).toFixed(2)} %`];
+  });
+  const transitions = a.filter((x) => !b.includes(x)).length + b.filter((x) => !a.includes(x)).length;
+  if (transitions) different.push(`markov: ${transitions}`);
+  return { same: !different.length, transitions: a.length, different };
+}
+
 /** Профиль чистый, а зерно случайности берётся из записи, поэтому повторяются решения всех вкладок и просмотров. */
-async function replayRecorded(traces, settings) {
+async function replayRecorded(traces, settings, worker) {
   const { replayField } = await import('./field-replay.ts');
   const { agreement, recordedDecisions } = await import('./lead.ts');
-  const { views, decisions } = await replayField(traces, { settings });
+  const { views, decisions, registry } = await replayField(traces, { settings });
   const recorded = recordedDecisions(views);
   const result = agreement(recorded, decisions);
   const same = result.recorded > 0 && result.sameMoment === result.recorded && result.repeated === result.recorded;
@@ -132,7 +152,7 @@ async function replayRecorded(traces, settings) {
     const brief = (rows) => rows.map((d) => `${d.t} ${d.action} ${d.probability} …${d.url.slice(-6)}`).join('; ');
     views.forEach((v, i) => console.log(`  ${v.doc}#${v.seq} ${v.cause}: записано [${brief(recorded[i])}], повторено [${brief(decisions[i])}]`));
   }
-  return { same, ...result };
+  return { same, ...result, models: await compareModels(registry.exportState().predictors, worker) };
 }
 
 /**
@@ -197,6 +217,11 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
   await sleep(300);
   await click(140, 110);
   await sleep(1500);
+  // SPA-возврат и перезагрузка: воркер учитывает их иначе, чем страница.
+  await evaluate('history.back()');
+  await sleep(700);
+  await page('Page.reload');
+  await sleep(1500);
   await page('Page.navigate', { url: `${origin}/demo/catalog.html?left` });
   await sleep(1500);
   await cdp.send('Target.closeTarget', { targetId });
@@ -213,7 +238,7 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
   const back = views.find((v) => v.exit?.qualifiers.includes('forward_back'));
   const returned = views.filter((v) => v.start > started);
   const raw = JSON.stringify(all);
-  const replayed = await replayRecorded(all, stored['webprefetch.settings']);
+  const replayed = await replayRecorded(all, stored['webprefetch.settings'], { predictors: stored['webprefetch.models'].predictors, salt: stored['webprefetch.salt'] });
   return [
     ['версия 2 и сборка в каждой записи', all.length > 0 && all.every((v) => v.v === 2 && v.config.version), `записей ${all.length}`],
     ['клик подтверждён загрузкой той же страницы', !!clicked && clicked.exit.url === clicked.outcome.url, clicked && `${clicked.exit.transition}, +${Math.round(clicked.exit.t)} мс`],
@@ -224,9 +249,11 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
     ['SPA-переход подтверждён', following(1)?.cause === 'push' && after?.cause === 'replace'],
     ['нажатая ссылка не выбрана на новом экране', !!after && !after.decisions.some(([, link]) => after.links[link].url === spa.outcome.url || after.links[link].url === spa.links[spa.outcome.link]?.url), after && `решений ${after.decisions.length}, тактов ${after.rounds.length}, канал ${(after.conditions.at(-1) ?? after).env?.downlinkMbps} Мбит/с`],
     ['исчезнувшая ссылка отмечена', !!after?.layout.some((e) => e[2] === 'removed')],
-    ['уход по адресу', !!after?.exit && after.outcome.kind === 'unknown', after?.exit?.transition],
+    ['перезагрузка', views.some((v) => v.exit?.transition === 'reload')],
+    ['уход по адресу', views.some((v) => v.start > after?.start && v.outcome.kind === 'unknown' && v.exit?.transition === 'typed')],
     ['закрытие вкладки', all.at(-1).exit?.transition === 'closed' && all.at(-1).outcome.kind === 'unknown'],
     ['решения всех просмотров повторены по записи', replayed.same, `${replayed.sameMoment} из ${replayed.recorded}`],
+    ['обученные модели совпали со стендом', replayed.models.same, replayed.models.same ? `переходов ${replayed.models.transitions}` : `разошлись ${replayed.models.different.join(', ')}`],
     ['адреса обезличены', !raw.includes('localhost') && !raw.includes('e2e-') && !raw.includes('://')],
   ];
 }

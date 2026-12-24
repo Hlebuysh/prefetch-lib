@@ -23,7 +23,9 @@ import {
 } from '../../src/index.ts';
 import {
   EXPORT_FORMAT,
+  FRESH_START,
   KEYS,
+  MAX_TRAIL,
   buildRegistry,
   loadSettings,
   type ExportResponse,
@@ -36,12 +38,8 @@ import {
 import { ExitTracker } from './exits.ts';
 import { TraceStore, type TraceRef } from './traces.ts';
 
-const MAX_TRAIL = 8;
 const MAX_DATASET = 500;
 const SAVE_DELAY_MS = 2000;
-
-/** Переходы, начатые из адресной строки или закладок, не продолжают цепочку навигации. */
-const FRESH_START = new Set(['typed', 'auto_bookmark', 'generated', 'keyword', 'keyword_generated', 'start_page']);
 
 interface Stats {
   metrics: MetricsSnapshot;

@@ -115,6 +115,12 @@ export const KEYS = {
   salt: 'webprefetch.salt',
 } as const;
 
+/** Длина истории вкладки. */
+export const MAX_TRAIL = 8;
+
+/** Переходы, начатые из адресной строки или закладок, не продолжают цепочку навигации. */
+export const FRESH_START = new Set<string>(['typed', 'auto_bookmark', 'generated', 'keyword', 'keyword_generated', 'start_page']);
+
 export async function loadSettings(): Promise<Settings> {
   const stored = (await chrome.storage.local.get(KEYS.settings))[KEYS.settings] as Partial<Settings> | undefined;
   return { ...DEFAULT_SETTINGS, ...stored, models: { ...DEFAULT_SETTINGS.models, ...stored?.models } };

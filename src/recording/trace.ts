@@ -42,10 +42,12 @@ export interface RecordedLink {
  * Изменение набора ссылок, замеченное на такте (не точный момент изменения DOM):
  * элемент появился или сдвинулся либо пропал. `fixed` = 1 — ссылка закреплена
  * на экране, и её координаты даны в системе вьюпорта, иначе — документа.
+ * `renamed` — у ссылки сменился адрес; следующая запись описывает её же на том же
+ * месте списка. Порядок ссылок влияет на выборку обучающих примеров.
  */
 export type RecordedLayout =
   | [t: number, element: number, x: number, y: number, width: number, height: number, fixed: 0 | 1]
-  | [t: number, element: number, absence: AbsenceReason | 'unknown'];
+  | [t: number, element: number, absence: AbsenceReason | 'renamed' | 'unknown'];
 
 export interface RecordedConditions {
   t: number;
@@ -85,6 +87,8 @@ export interface RecordedView {
   offsets?: [t: number, x: number, y: number][];
   /** Такты движка: время и число шагов `steps`, случившихся до такта. */
   rounds?: [t: number, steps: number][];
+  /** Сколько шагов и тактов случилось до открытия просмотра: в одну миллисекунду порядок по времени не виден. */
+  before?: [steps: number, rounds: number];
   /** Изменения условий; начальные — в `viewport` и `env`. */
   conditions?: RecordedConditions[];
   /** Решения политики: время, ссылка, действие, вероятность. */
@@ -215,7 +219,7 @@ export class TraceRecorder {
     for (const list of [view.layout, view.offsets, view.rounds]) for (const entry of list) entry[0] -= shift;
     for (const entry of view.conditions) entry.t -= shift;
     for (const link of view.links) link.sameOrigin = sameOriginOf(link.url, report.url);
-    Object.assign(view, { url: report.url, trail: [...report.trail], start: report.ts, seq: this.seq++, cause: report.cause });
+    Object.assign(view, { before: [view.steps.length, view.rounds.length], url: report.url, trail: [...report.trail], start: report.ts, seq: this.seq++, cause: report.cause });
     this.current = draft;
     this.open = true;
   }
@@ -275,8 +279,8 @@ export class TraceRecorder {
       const link = this.link(draft, c.url, c.sameOrigin);
       if (link < 0) continue;
       const { x, y, width, height } = c.rect;
-      const screen: RectTuple = [Math.round(x), Math.round(y), Math.round(width), Math.round(height)];
-      const doc: RectTuple = [Math.round(x + sx), Math.round(y + sy), screen[2], screen[3]];
+      const screen: RectTuple = [tenth(x), tenth(y), tenth(width), tenth(height)];
+      const doc: RectTuple = [tenth(x + sx), tenth(y + sy), screen[2], screen[3]];
       draft.view.links[link].rect ??= doc;
 
       const id = elementKey(c.element, c.url);
@@ -284,8 +288,7 @@ export class TraceRecorder {
       gone.delete(id);
       let before = draft.present.get(id);
       if (before && before.index !== element) {
-        // У того же элемента сменился адрес.
-        this.append(draft, draft.view.layout, [t, before.index, 'removed']);
+        this.append(draft, draft.view.layout, [t, before.index, 'renamed']);
         before = undefined;
       }
       if (before && close(before.fixed ? before.screen : before.doc, before.fixed ? screen : doc)) continue;
@@ -346,7 +349,7 @@ export class TraceRecorder {
       case 'pointer': {
         const [sx, sy] = this.offset();
         this.moveTo(draft, t, sx, sy);
-        this.append(draft, view.steps, ['p', t, Math.round(event.data.x + sx), Math.round(event.data.y + sy)]);
+        this.append(draft, view.steps, ['p', t, tenth(event.data.x + sx), tenth(event.data.y + sy)]);
         break;
       }
       case 'scroll':
@@ -393,7 +396,7 @@ const STEP_CODES = { 'link-press': 'd', 'link-click': 'c', 'link-open': 'o' } as
 
 const elementKey = (element: number | undefined, url: string): string => (element === undefined ? url : `#${element}`);
 
-const close = (a: RectTuple, b: RectTuple): boolean => a.every((x, i) => Math.abs(x - b[i]) <= 1);
+const close = (a: RectTuple, b: RectTuple): boolean => a.every((x, i) => Math.abs(x - b[i]) < 0.15);
 
 /** `crypto.randomUUID` недоступен на страницах без HTTPS. */
 function randomId(): string {
@@ -407,6 +410,9 @@ function sameOriginOf(url: string, pageUrl: string): boolean {
     return false;
   }
 }
+
+/** Точности в пиксель мало: у порога решения она меняет исход. */
+const tenth = (x: number): number => Math.round(x * 10) / 10;
 
 const round3 = (x: number): number => Math.round(x * 1000) / 1000;
 

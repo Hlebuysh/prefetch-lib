@@ -2,7 +2,7 @@
 //
 //   node tools/replay-lead.ts --file webprefetch-….json [--models markov,pointer] [--thrift 2] [--combiner max] [--json out.json]
 //
-// Печатаются и сохраняются только сводные числа, без адресов.
+// Настройки берутся из экспорта, аргументы их переопределяют. Печатаются и сохраняются только сводные числа, без адресов.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DEFAULT_SETTINGS, MODEL_KEYS, type CombinerKey, type ExportResponse, type Settings } from '../extension/src/shared.ts';
@@ -17,7 +17,8 @@ if (!file) {
   process.exit(2);
 }
 
-const settings: Partial<Settings> = {};
+const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<ExportResponse>;
+const settings: Partial<Settings> = { ...data.settings };
 const models = args.get('models')?.split(',');
 if (models) {
   const unknown = models.filter((m) => !(MODEL_KEYS as string[]).includes(m));
@@ -27,7 +28,6 @@ if (models) {
 if (args.has('thrift')) settings.thrift = Number(args.get('thrift'));
 if (args.has('combiner')) settings.combiner = args.get('combiner') as CombinerKey;
 
-const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<ExportResponse>;
 const traces = (data.traces ?? []).filter((t) => t.v === 1 || t.v === 2);
 if (!traces.length) {
   console.error('В экспорте нет записей просмотров.');
@@ -53,12 +53,14 @@ const row = (name: string, d: LeadDistribution): string =>
 console.log(`Записей: v1 — ${out.formats.v1}, v2 — ${out.formats.v2}; начались до конца какого-либо более раннего просмотра: ${pct(out.overlapping)}`);
 for (const [title, s] of [['Поле', out.field], ['Стенд', out.stand]] as const) {
   console.log(`\n## ${title}\n`);
-  console.log(`Просмотров ${s.views} (без вердикта ${s.excluded}), переходов ${s.navigations}, загрузок ${s.prefetches}, попаданий ${s.hits}; точность ${pct(s.precision)}, полнота ${pct(s.recall)}`);
+  console.log(`Просмотров ${s.views}, исключено без вердикта ${s.excluded}, переходов ${s.navigations}${s.unconfirmed ? ` (не подтверждены ${s.unconfirmed})` : ''}, загрузок ${s.prefetches}, попаданий ${s.hits}; точность ${pct(s.precision)}, полнота ${pct(s.recall)}`);
+  if (s.ambiguous) console.log(`Записей v1 без перехода ${s.ambiguous}: отказ от потери наблюдения не отличить, точность может быть занижена`);
   console.log(`Попаданий без нажатия мышью ${s.withoutPress}, решений в момент нажатия или позже ${s.afterPress}\n`);
   console.log('| Запас, мс | Попаданий | 10 % | 25 % | Медиана | 75 % | 90 % | ≥ 200: от попаданий / переходов | ≥ 400 | ≥ 1000 |');
   console.log(`|${'---|'.repeat(10)}`);
   console.log(row('до нажатия', s.toPress));
-  console.log(row('до перехода', s.toOutcome));
+  console.log(row('до перехода, те же попадания', s.toOutcomePressed));
+  console.log(row('до перехода, все', s.toOutcome));
   for (const [name, d] of [['— новый документ', s.toOutcomeDocument], ['— внутри SPA', s.toOutcomeSpa], ['— вид перехода неизвестен', s.toOutcomeUnknown]] as const) {
     if (d.n) console.log(row(name, d));
   }

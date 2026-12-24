@@ -62,3 +62,12 @@ test('стенд v1: наведение даёт решение, переотк�
   assert.ok(decisions[0][0].t >= 300 && decisions[0][0].t < 500);
   assert.deepEqual(decisions[1].map((d) => d.t), [1000]);
 });
+
+test('клик без подтверждённого перехода считается отдельно, медленная загрузка — нет', () => {
+  const dialog = view({ result: 'stayed' });
+  const slow = view({ doc: 'e', result: 'stayed' });
+  const waiting = view({ doc: 'e', seq: 1, cause: 'reopen', start: 3000, outcome: { t: 500, url: null, link: -1, kind: 'unknown' }, exit: { t: 5, url: B, transition: 'link', qualifiers: [] } });
+  const views = [dialog, slow, waiting];
+  const s = collectLeads(views, recordedDecisions(views));
+  assert.deepEqual([s.navigations, s.unconfirmed, s.excluded, s.ambiguous], [2, 1, 1, 0]);
+});

@@ -175,7 +175,7 @@ test('формат v2: ссылки с одним адресом, закрепл
   assert.deepEqual(moved.map((m) => [url(first, m[1]), ...m.slice(2)]), [[D, 10, 5, 100, 20, 1]]); // при прокрутке пишется только шапка, один раз
 
   const gone = spa.layout!.filter((e) => e.length === 3);
-  assert.deepEqual(gone.map((e) => [url(spa, e[1]), e[2]]), [[B, 'removed'], [C, 'removed']]);
+  assert.deepEqual(gone.map((e) => [url(spa, e[1]), e[2]]), [[B, 'renamed'], [C, 'removed']]);
   assert.ok(spa.elements!.some((_, i) => url(spa, i) === A));
 });
 
@@ -211,9 +211,30 @@ test('потерянная запись: просмотр воспроизвод
     ...views[1],
     steps: views[1].steps.map((s) => (s[1] < 0 ? ([s[0], 1, ...s.slice(2)] as unknown as typeof s) : s)),
     rounds: views[1].rounds!.filter(([t]) => t > 0),
+    before: [0, 0],
   };
   const { decisions, exact } = await player.play(pressed);
   assert.equal(exact, false);
   assert.ok(decisions.length > 0);
   assert.equal((await player.play(views[2])).exact, true);
+});
+
+test('такт в миллисекунду открытия просмотра остаётся до него', async () => {
+  const { views } = await record(({ clock, engine }) => {
+    engine.emit('navigation', { url: A, type: 'load', trail: [] });
+    engine.emit('link-hover', { url: B, phase: 'enter' });
+    engine.emit('link-click', { url: B });
+    clock.advance(950);
+    engine.emit('link-hover', { url: C, phase: 'enter' });
+    clock.advance(50); // переоткрытие
+    engine.tick();
+    clock.advance(400);
+    engine.emit('lifecycle', { phase: 'pagehide' });
+  });
+  const [, again] = views;
+  const [, roundsBefore] = again.before!;
+  assert.ok(roundsBefore > 0 && again.rounds!.length > roundsBefore);
+  const shifted = { ...again, rounds: again.rounds!.map(([t, n], i): [number, number] => [i < roundsBefore ? 0 : t, n]) };
+  const options = () => ({ registry: registry(), policy: policy(), random: seededRandom(7) });
+  assert.deepEqual((await replayViews([views[0], shifted], options()))[1], decided([again])[0]);
 });

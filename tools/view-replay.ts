@@ -117,6 +117,7 @@ export class DocumentPlayer {
     this.seq = view.seq!;
     scene.reset(view);
 
+    const [stepsBefore, roundsBefore] = view.before ?? [view.steps.filter((s) => s[1] < 0).length, view.rounds.filter((r) => r[0] < 0).length];
     let next = 0;
     let opened = false;
     const open = (): void => {
@@ -132,7 +133,7 @@ export class DocumentPlayer {
     const emitUntil = (count: number): void => {
       for (; next < count; next++) {
         const step = view.steps[next];
-        if (step[1] >= 0) open();
+        if (next >= stepsBefore) open();
         const ts = view.start + step[1];
         clock.set(ts);
         emit(engine, view, step, ts, scene, address);
@@ -140,9 +141,9 @@ export class DocumentPlayer {
     };
 
     const decisions: ReplayedDecision[] = [];
-    for (const [t, count] of view.rounds) {
+    for (const [i, [t, count]] of view.rounds.entries()) {
       emitUntil(count);
-      if (t >= 0) open();
+      if (i >= roundsBefore) open();
       clock.set(view.start + t);
       scene.moveTo(t);
       for (const d of engine.tick()?.decisions ?? []) {
@@ -186,6 +187,7 @@ class Scene {
   private view!: RecordedView;
   private t = 0;
   private cursor = 0;
+  private renamed: number | null = null;
   private readonly present = new Map<number, { x: number; y: number; width: number; height: number; fixed: number }>();
 
   constructor(address: (a: string) => string) {
@@ -196,6 +198,7 @@ class Scene {
     this.view = view;
     this.t = -Infinity;
     this.cursor = 0;
+    this.renamed = null;
     this.present.clear();
   }
 
@@ -204,8 +207,19 @@ class Scene {
     const layout = this.view.layout ?? [];
     for (; this.cursor < layout.length && layout[this.cursor][0] <= t; this.cursor++) {
       const entry = layout[this.cursor];
-      if (entry.length === 3) this.present.delete(entry[1]);
-      else this.present.set(entry[1], { x: entry[2], y: entry[3], width: entry[4], height: entry[5], fixed: entry[6] });
+      if (entry.length === 3) {
+        if (entry[2] === 'renamed') this.renamed = entry[1];
+        else this.present.delete(entry[1]);
+        continue;
+      }
+      const rect = { x: entry[2], y: entry[3], width: entry[4], height: entry[5], fixed: entry[6] };
+      if (this.renamed === null) this.present.set(entry[1], rect);
+      else {
+        const order = [...this.present].map((item): typeof item => (item[0] === this.renamed ? [entry[1], rect] : item));
+        this.present.clear();
+        for (const [element, r] of order) this.present.set(element, r);
+        this.renamed = null;
+      }
     }
   }
 

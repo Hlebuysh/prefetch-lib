@@ -20,7 +20,11 @@ export interface LeadSample {
   views: number;
   /** Просмотры без вердикта: исход неизвестен либо ждали уже нажатую ссылку. В остальные числа не входят. */
   excluded: number;
+  /** Просмотры v1 без перехода: отказ от потери наблюдения там не отличить, и они входят в промахи. */
+  ambiguous: number;
   navigations: number;
+  /** Из переходов — клики, после которых смена страницы не подтверждена (например, открылось окно на странице). */
+  unconfirmed: number;
   prefetches: number;
   hits: LeadHit[];
 }
@@ -41,13 +45,17 @@ export function recordedDecisions(views: readonly StoredTrace[]): ReplayedDecisi
 export function collectLeads(views: readonly StoredTrace[], decisions: readonly (readonly ReplayedDecision[])[]): LeadSample {
   const address = addressBook(views);
   const skipped = withoutVerdict(views);
-  const sample: LeadSample = { views: 0, excluded: skipped.size, navigations: 0, prefetches: 0, hits: [] };
+  // Переоткрытый просмотр без вердикта с известным уходом означает, что клик всё-таки сработал, только медленно.
+  const awaited = new Set([...skipped].filter((v) => v.exit && v.cause === 'reopen').map((v) => `${v.doc}:${v.seq! - 1}`));
+  const sample: LeadSample = { views: 0, excluded: skipped.size, ambiguous: 0, navigations: 0, unconfirmed: 0, prefetches: 0, hits: [] };
   views.forEach((view, i) => {
     if (skipped.has(view)) return;
     const { outcome } = view;
     sample.views += 1;
     const target = outcome.url === null ? null : address(outcome.url);
     if (target !== null) sample.navigations += 1;
+    else if (view.v === 1) sample.ambiguous += 1;
+    if (view.result === 'stayed' && !awaited.has(`${view.doc}:${view.seq}`)) sample.unconfirmed += 1;
     const press = view.steps.findLast((s) => s[0] === 'd' && s[2] === outcome.link && s[1] <= outcome.t);
     for (const d of decisions[i]) {
       if (d.action !== 'prefetch' && d.action !== 'prerender') continue;
@@ -87,12 +95,14 @@ export function distribution(leads: readonly number[], navigations: number): Lea
 }
 
 export function summarizeLeads(sample: LeadSample) {
-  const { hits, navigations, prefetches, views, excluded } = sample;
+  const { hits, navigations, prefetches, views, excluded, ambiguous, unconfirmed } = sample;
   const outcome = (group: LeadHit[]) => distribution(group.map((h) => h.toOutcome), navigations);
   return {
     views,
     excluded,
+    ambiguous,
     navigations,
+    unconfirmed,
     prefetches,
     hits: hits.length,
     precision: prefetches ? hits.length / prefetches : 0,
@@ -101,6 +111,7 @@ export function summarizeLeads(sample: LeadSample) {
     afterPress: hits.filter((h) => h.toPress !== null && h.toPress <= 0).length,
     toPress: distribution(hits.flatMap((h) => (h.toPress === null ? [] : [h.toPress])), navigations),
     toOutcome: outcome(hits),
+    toOutcomePressed: outcome(hits.filter((h) => h.toPress !== null)),
     toOutcomeDocument: outcome(hits.filter((h) => h.document === true)),
     toOutcomeSpa: outcome(hits.filter((h) => h.document === false)),
     toOutcomeUnknown: outcome(hits.filter((h) => h.document === null)),

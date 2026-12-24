@@ -4,10 +4,12 @@
 
 import type { ModelRegistry, Policy } from '../src/index.ts';
 import { seededRandom, type Feedback } from '../src/index.ts';
-import { DEFAULT_SETTINGS, buildPolicy, buildRegistry, documentSeed, type Settings } from '../extension/src/shared.ts';
+import { DEFAULT_SETTINGS, FRESH_START, MAX_TRAIL, buildPolicy, buildRegistry, documentSeed, type Settings } from '../extension/src/shared.ts';
 import type { StoredTrace } from '../extension/src/traces.ts';
 import { replayV1 } from './v1-replay.ts';
 import { DocumentPlayer, addressBook, type ReplayedDecision } from './view-replay.ts';
+
+const RELOAD_MS = 30_000;
 
 export interface FieldReplayOptions {
   settings?: Partial<Settings>;
@@ -64,14 +66,34 @@ async function replayV2(
     // Уход со страницы раньше открытия следующей в ту же миллисекунду; у мгновенного просмотра начало первым.
     .sort((a, b) => a.at - b.at || (a.view === b.view ? Number(a.end) - Number(b.end) : a.order - b.order));
 
+  /**
+   * Воркер наблюдает переходы сам и по своим правилам: любую смену адреса внутри
+   * документа, в том числе replace и «назад», он считает обычным переходом, а
+   * перезагрузку пропускает.
+   */
+  const histories = new Map<string, string[]>();
+  const reloads = new Map<string, number>();
+  /** Страницы, с которых ушли кнопкой «назад» или «вперёд»: адрес назначения → история вкладки. */
+  const returns = new Map<string, string[]>();
+  const observeAsWorker = (view: StoredTrace): void => {
+    if (view.cause === 'reopen') return;
+    const inside = histories.get(view.doc!);
+    const restored = inside && view.steps.some((s) => s[0] === 'l' && s[2] === 'pagehide' && s[1] < 0);
+    const history = (restored && returns.get(view.url)) || (inside ?? view.trail);
+    const reloaded = !inside && view.start - (reloads.get(view.url) ?? -Infinity) < RELOAD_MS;
+    if (!reloaded && history[history.length - 1] !== view.url) {
+      const type = !inside ? 'load' : restored ? 'traverse' : 'push';
+      master.observe({ kind: 'navigation', ts: view.start, data: { url: address(view.url), type, trail: history.map(address) } });
+    }
+    histories.set(view.doc!, history[history.length - 1] === view.url ? history : [...history, view.url].slice(-MAX_TRAIL));
+  };
+
   const documents = new Map<string, DocumentPlayer>();
   let inexact = 0;
   for (const { view, end } of events) {
     const doc = view.doc!;
     if (!end) {
-      if (view.cause !== 'reopen') {
-        master.observe({ kind: 'navigation', ts: view.start, data: { url: address(view.url), type: view.cause ?? 'load', trail: view.trail.map(address) } });
-      }
+      observeAsWorker(view);
       if (documents.has(doc)) continue;
       const registry = buildRegistry(settings);
       registry.importState(structuredClone(master.exportState()));
@@ -81,6 +103,10 @@ async function replayV2(
     }
     const { decisions, exact } = await documents.get(doc)!.play(view);
     out.set(view, decisions);
+    if (view.exit?.url && view.exit.qualifiers.includes('forward_back')) {
+      returns.set(view.exit.url, FRESH_START.has(view.exit.transition) ? [] : histories.get(doc)!);
+    }
+    if (view.exit?.transition === 'reload') reloads.set(view.url, view.start + view.outcome.t);
     if (!exact) inexact += 1;
   }
   for (const player of documents.values()) player.stop();
