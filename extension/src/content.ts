@@ -12,12 +12,12 @@ import {
   PrefetchEngine,
   RECORDED_TELEMETRY,
   TraceRecorder,
-  UtilityPolicy,
   browserEnvironment,
   defaultSensors,
   normalizeUrl,
+  seededRandom,
 } from '../../src/index.ts';
-import { buildRegistry, type HelloResponse, type Message, type PageLoadReport } from './shared.ts';
+import { buildPolicy, buildRegistry, documentSeed, type HelloResponse, type Message, type PageLoadReport } from './shared.ts';
 
 function send(message: Message): void {
   // Воркер мог быть перезапущен, а страница — уже выгружаться: потеря сообщения не критична.
@@ -65,16 +65,14 @@ async function main(): Promise<void> {
 
   const engine = new PrefetchEngine({
     registry,
-    policy: new UtilityPolicy({
-      thrift: settings.thrift,
-      actions: settings.allowPrerender ? ['preconnect', 'prefetch', 'prerender'] : ['preconnect', 'prefetch'],
-    }),
+    policy: buildPolicy(settings),
     executor: new DomExecutor({ mode: settings.mechanism }),
     sensors: defaultSensors({ trail: hello.trail, persist: false }),
     candidates: recorder ? recorder.wrap(links) : links,
     telemetry: recorder ? RECORDED_TELEMETRY : [],
     environment: browserEnvironment,
     viewport: () => ({ width: innerWidth, height: innerHeight }),
+    random: recorder ? seededRandom(documentSeed(recorder.doc)) : undefined,
     dryRun: settings.dryRun,
   });
 

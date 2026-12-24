@@ -143,7 +143,7 @@ export class TraceRecorder {
   private readonly options: TraceRecorderOptions;
   private readonly maxSteps: number;
   private readonly maxLinks: number;
-  private readonly doc = randomId();
+  readonly doc = randomId();
   private seq = 0;
   /** Текущий просмотр либо, до открытия следующего, события после клика. */
   private current: Draft | null = null;

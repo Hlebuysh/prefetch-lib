@@ -2,7 +2,7 @@
 // делает такты в те же моменты, что и в браузере. В отличие от cursor-replay,
 // такты не моделируются таймером, поэтому решения можно сверять с записанными.
 
-import { PrefetchEngine, RecordingExecutor, type Clock, type LinkCandidate, type ModelRegistry, type Policy, type RecordedView } from '../src/index.ts';
+import { PrefetchEngine, RecordingExecutor, type Clock, type Feedback, type LinkCandidate, type ModelRegistry, type Policy, type RecordedView } from '../src/index.ts';
 import { syntheticUrl } from './own-traces.ts';
 
 export interface ReplayedDecision {
@@ -17,6 +17,7 @@ export interface ViewReplayOptions {
   policy: Policy;
   random?: () => number;
   learnLocally?: boolean;
+  onFeedback?: (feedback: Feedback) => void;
 }
 
 /** Часы стоят на месте; таймер переоткрытия просмотра срабатывает по записи, а не по расчёту. */
@@ -54,36 +55,66 @@ export function addressBook(views: readonly RecordedView[]): (address: string) =
   return (address) => known.get(address) ?? (address.includes('://') ? address : `https://unknown.test/${address}`);
 }
 
-/** Воспроизвести просмотры; результат — решения каждого просмотра в порядке `views`. */
+/** Воспроизвести просмотры с общими для всех документов моделями; результат — решения в порядке `views`. */
 export async function replayViews(views: readonly RecordedView[], options: ViewReplayOptions): Promise<ReplayedDecision[][]> {
   const address = addressBook(views);
+  const documents = new Map<string, DocumentPlayer>();
   const results: ReplayedDecision[][] = [];
-  let session: { engine: PrefetchEngine; clock: RecordedClock; scene: Scene; doc?: string; seq: number } | null = null;
-
   for (const view of views) {
+    let player = documents.get(view.doc!);
+    if (!player) documents.set(view.doc!, (player = new DocumentPlayer(address, options)));
+    results.push((await player.play(view)).decisions);
+  }
+  for (const player of documents.values()) player.stop();
+  return results;
+}
+
+/** Движок одного документа: в нём подряд идут просмотры с общими `doc`, а вкладки могут чередоваться. */
+export class DocumentPlayer {
+  private readonly address: (address: string) => string;
+  private readonly options: ViewReplayOptions;
+  private current: { engine: PrefetchEngine; clock: RecordedClock; scene: Scene } | null = null;
+  private seq = -1;
+
+  constructor(address: (address: string) => string, options: ViewReplayOptions) {
+    this.address = address;
+    this.options = options;
+  }
+
+  stop(): void {
+    this.current?.engine.stop();
+    this.current = null;
+  }
+
+  private async restart(): Promise<NonNullable<DocumentPlayer['current']>> {
+    this.stop();
+    const clock = new RecordedClock();
+    const scene = new Scene(this.address);
+    const engine = new PrefetchEngine({
+      registry: this.options.registry,
+      policy: this.options.policy,
+      executor: new RecordingExecutor(),
+      candidates: scene,
+      environment: () => scene.environment(),
+      viewport: () => scene.viewport(),
+      clock,
+      random: this.options.random,
+      learnLocally: this.options.learnLocally,
+      dryRun: true,
+      autoTick: false,
+    });
+    if (this.options.onFeedback) engine.on('feedback', this.options.onFeedback);
+    await engine.start();
+    return (this.current = { engine, clock, scene });
+  }
+
+  /** `exact` = false — предыдущий просмотр документа потерян, и телеметрия начата с нуля. */
+  async play(view: RecordedView): Promise<{ decisions: ReplayedDecision[]; exact: boolean }> {
     if (view.v !== 2 || !view.rounds) throw new Error('воспроизведение по тактам возможно только для записей версии 2');
-    if (!session || session.doc !== view.doc || session.seq + 1 !== view.seq) {
-      session?.engine.stop();
-      const clock = new RecordedClock();
-      const scene = new Scene(address);
-      const engine = new PrefetchEngine({
-        registry: options.registry,
-        policy: options.policy,
-        executor: new RecordingExecutor(),
-        candidates: scene,
-        environment: () => scene.environment(),
-        viewport: () => scene.viewport(),
-        clock,
-        random: options.random,
-        learnLocally: options.learnLocally,
-        dryRun: true,
-        autoTick: false,
-      });
-      await engine.start();
-      session = { engine, clock, scene, doc: view.doc, seq: view.seq! };
-    }
-    session.seq = view.seq!;
-    const { engine, clock, scene } = session;
+    const { address } = this;
+    const exact = view.seq === this.seq + 1;
+    const { engine, clock, scene } = exact && this.current ? this.current : await this.restart();
+    this.seq = view.seq!;
     scene.reset(view);
 
     let next = 0;
@@ -92,8 +123,11 @@ export async function replayViews(views: readonly RecordedView[], options: ViewR
       if (opened) return;
       opened = true;
       clock.set(view.start);
-      if (view.cause === 'reopen') clock.fire();
-      else engine.emit('navigation', { url: address(view.url), type: view.cause ?? 'load', trail: view.trail.map(address) }, view.start);
+      if (view.cause === 'reopen' && exact) clock.fire();
+      else {
+        const type = view.cause === 'reopen' ? 'traverse' : (view.cause ?? 'load');
+        engine.emit('navigation', { url: address(view.url), type, trail: view.trail.map(address) }, view.start);
+      }
     };
     const emitUntil = (count: number): void => {
       for (; next < count; next++) {
@@ -117,10 +151,8 @@ export async function replayViews(views: readonly RecordedView[], options: ViewR
     }
     open();
     emitUntil(view.steps.length);
-    results.push(decisions);
+    return { decisions, exact };
   }
-  session?.engine.stop();
-  return results;
 }
 
 function emit(engine: PrefetchEngine, view: RecordedView, step: RecordedView['steps'][number], ts: number, scene: Scene, address: (a: string) => string): void {

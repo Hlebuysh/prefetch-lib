@@ -9,6 +9,7 @@ import {
   ModelRegistry,
   NoisyOrCombiner,
   StackingCombiner,
+  UtilityPolicy,
   createLinkGeometryPredictor,
   createPointerPredictor,
   type Combiner,
@@ -134,6 +135,16 @@ export function buildRegistry(settings: Settings, store?: StateStore): ModelRegi
   for (const key of MODEL_KEYS) registry.setEnabled(key, settings.models[key]);
   return registry;
 }
+
+export function buildPolicy(settings: Settings): UtilityPolicy {
+  return new UtilityPolicy({
+    thrift: settings.thrift,
+    actions: settings.allowPrerender ? ['preconnect', 'prefetch', 'prerender'] : ['preconnect', 'prefetch'],
+  });
+}
+
+/** Зерно случайности движка: номер документа есть в записи, поэтому обучение на странице можно повторить. */
+export const documentSeed = (doc: string): number => parseInt(doc.slice(0, 8), 16);
 
 // ───────────────────────────── Протокол сообщений ─────────────────────────────
 

@@ -11,7 +11,7 @@ import { createLinkGeometryPredictor } from '../src/predictors/link-geometry.ts'
 import { createPointerPredictor } from '../src/predictors/pointer.ts';
 import { TraceRecorder, anonymizeView, type RecordedView, type ViewResult } from '../src/recording/trace.ts';
 import type { LinkCandidate } from '../src/types.ts';
-import { replayViews } from '../tools/view-replay.ts';
+import { DocumentPlayer, addressBook, replayViews } from '../tools/view-replay.ts';
 import { FakeClock, page } from './helpers.ts';
 
 const A = page('/a');
@@ -191,4 +191,29 @@ test('лишнее событие записи не меняет такты дв
     return views[0].rounds!.map(([t]) => t);
   };
   assert.deepEqual(await run(true), await run(false));
+});
+
+test('просмотры двух вкладок вперемешку не мешают друг другу', async () => {
+  const one = (await record(session)).views;
+  const two = (await record(session)).views;
+  const mixed = one.flatMap((v, i) => [v, two[i]]);
+  const options = { registry: registry(), policy: policy(), random: seededRandom(7), learnLocally: false };
+  const replayed = await replayViews(mixed, options);
+  assert.deepEqual(replayed[0], replayed[1]);
+  assert.ok(replayed[2].length > 0); // reopen: таймер переоткрытия живёт в движке своей вкладки
+  for (let i = 0; i < mixed.length; i += 2) assert.deepEqual(replayed[i], replayed[i + 1]);
+});
+
+test('потерянная запись: просмотр воспроизводится и помечен как неточный', async () => {
+  const { views } = await record(session);
+  const player = new DocumentPlayer(addressBook(views), { registry: registry(), policy: policy(), random: seededRandom(7) });
+  const pressed: RecordedView = {
+    ...views[1],
+    steps: views[1].steps.map((s) => (s[1] < 0 ? ([s[0], 1, ...s.slice(2)] as unknown as typeof s) : s)),
+    rounds: views[1].rounds!.filter(([t]) => t > 0),
+  };
+  const { decisions, exact } = await player.play(pressed);
+  assert.equal(exact, false);
+  assert.ok(decisions.length > 0);
+  assert.equal((await player.play(views[2])).exact, true);
 });
