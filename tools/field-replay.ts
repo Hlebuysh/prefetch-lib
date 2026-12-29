@@ -2,7 +2,7 @@
 // в сборке, но из модулей src/. Записи v1 и v2 принимаются вместе и дают
 // одинаковый результат — решения каждого просмотра.
 
-import type { ModelRegistry, Policy } from '../src/index.ts';
+import type { ModelRegistry, Policy, RegistrySnapshot } from '../src/index.ts';
 import { seededRandom, type Feedback } from '../src/index.ts';
 import { DEFAULT_SETTINGS, FRESH_START, MAX_TRAIL, buildPolicy, buildRegistry, documentSeed, type Settings } from '../extension/src/shared.ts';
 import type { StoredTrace } from '../extension/src/traces.ts';
@@ -13,6 +13,8 @@ const RELOAD_MS = 30_000;
 
 export interface FieldReplayOptions {
   settings?: Partial<Settings>;
+  /** Модели из более раннего экспорта: запись могла начаться с уже обученными. */
+  initial?: RegistrySnapshot;
   /** Заменить политику, например для подбора порога. */
   policy?: Policy;
   seed?: number;
@@ -36,6 +38,7 @@ export async function replayField(traces: readonly StoredTrace[], options: Field
   const policy = options.policy ?? buildPolicy(settings);
   const registry = buildRegistry(settings);
   const views = [...traces].sort((a, b) => a.start - b.start);
+  if (options.initial) registry.importState(withAddresses(options.initial, addressBook(views)));
   const old = views.filter((v) => v.v === 1);
   const { seed = 1, seedPerView = true, contextMs = 1000, reopenMs = 1000 } = options;
 
@@ -43,6 +46,29 @@ export async function replayField(traces: readonly StoredTrace[], options: Field
   replayV1(old, { registry, policy, seed, seedPerView, contextMs, reopenMs }).forEach((d, i) => byView.set(old[i], d));
   const inexact = await replayV2(views.filter((v) => v.v === 2), settings, policy, registry, byView);
   return { views, decisions: views.map((v) => byView.get(v)!), inexact, registry };
+}
+
+/** Сколько первых адресов `trail` продолжают конец `history`. */
+function overlap(history: readonly string[], trail: readonly string[]): number {
+  for (let n = Math.min(history.length, trail.length); n > 0; n--) {
+    if (trail.slice(0, n).every((url, i) => url === history[history.length - n + i])) return n;
+  }
+  return 0;
+}
+
+/** В экспорте адреса марковской модели — хеши, а стенд работает с условными адресами. */
+function withAddresses(state: RegistrySnapshot, address: (hash: string) => string): RegistrySnapshot {
+  const copy = structuredClone(state);
+  const markov = copy.predictors.markov as { counts: Record<string, Record<string, number>> } | undefined;
+  if (markov) {
+    markov.counts = Object.fromEntries(
+      Object.entries(markov.counts).map(([context, next]) => [
+        context.split('\n').map(address).join('\n'),
+        Object.fromEntries(Object.entries(next).map(([url, n]) => [address(url), n])),
+      ]),
+    );
+  }
+  return copy;
 }
 
 /**
@@ -81,6 +107,13 @@ async function replayV2(
     const restored = inside && view.steps.some((s) => s[0] === 'l' && s[2] === 'pagehide' && s[1] < 0);
     const history = (restored && returns.get(view.url)) || (inside ?? view.trail);
     const reloaded = !inside && view.start - (reloads.get(view.url) ?? -Infinity) < RELOAD_MS;
+    if (!inside) {
+      // Мгновенные перенаправления и частые смены адреса видит только воркер; они остаются в истории вкладки.
+      const known = Math.max(0, ...[...histories.values()].map((h) => overlap(h, [...view.trail, view.url])));
+      for (let i = known; known > 0 && i < view.trail.length; i++) {
+        master.observe({ kind: 'navigation', ts: view.start, data: { url: address(view.trail[i]), type: 'load', trail: view.trail.slice(0, i).map(address) } });
+      }
+    }
     if (!reloaded && history[history.length - 1] !== view.url) {
       const type = !inside ? 'load' : restored ? 'traverse' : 'push';
       master.observe({ kind: 'navigation', ts: view.start, data: { url: address(view.url), type, trail: history.map(address) } });

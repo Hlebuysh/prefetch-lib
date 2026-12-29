@@ -4,6 +4,7 @@ import type { StoredTrace } from '../extension/src/traces.ts';
 import { agreement, collectLeads, distribution, overlapping, quantile, recordedDecisions, summarizeLeads } from '../tools/lead.ts';
 import { replayField } from '../tools/field-replay.ts';
 import { page } from './helpers.ts';
+import type { MarkovPredictor } from '../src/predictors/markov.ts';
 
 const A = page('/a');
 const B = page('/b');
@@ -70,4 +71,19 @@ test('клик без подтверждённого перехода счита
   const views = [dialog, slow, waiting];
   const s = collectLeads(views, recordedDecisions(views));
   assert.deepEqual([s.navigations, s.unconfirmed, s.excluded, s.ambiguous], [2, 1, 1, 0]);
+});
+
+test('стенд начинает с моделей прошлого экспорта и берёт незаписанные переходы из истории вкладки', async () => {
+  const quiet = { t: 100, url: null, link: -1, kind: 'unknown' as const };
+  const silent = { outcome: quiet, rounds: [], layout: [], elements: [], offsets: [], conditions: [], before: [0, 0] as [number, number] };
+  const first = view(silent);
+  const afterRedirect = view({ ...silent, doc: 'e', start: 1000, trail: [A, B], url: C });
+  const reloaded = view({ ...silent, doc: 'f', start: 2000, trail: [A, B], url: C });
+  const reload = { t: 5, url: C, transition: 'reload', qualifiers: [] };
+  const initial = { version: 1 as const, predictors: { markov: { order: 2, counts: { [A]: { [C]: 2 } } } } };
+  const { registry } = await replayField([first, { ...afterRedirect, exit: reload }, reloaded], { initial });
+  const { counts } = (registry.get('markov') as MarkovPredictor).exportState() as { counts: Record<string, Record<string, number>> };
+  assert.deepEqual({ ...counts[A] }, { [C]: 2, [B]: 1 });
+  assert.deepEqual({ ...counts[B] }, { [C]: 1 });
+  assert.deepEqual(initial.predictors.markov.counts, { [A]: { [C]: 2 } });
 });

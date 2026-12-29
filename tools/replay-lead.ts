@@ -1,7 +1,8 @@
 // Запас времени предзагрузки по экспорту расширения: в поле и на стенде.
 //
-//   node tools/replay-lead.ts --file webprefetch-….json [--models markov,pointer] [--thrift 2] [--combiner max] [--json out.json]
+//   node tools/replay-lead.ts --file webprefetch-….json [--models markov,pointer] [--thrift 2] [--combiner max] [--initial раньше.json] [--json out.json]
 //
+// --initial — экспорт, снятый перед началом записи: его модели становятся начальными.
 // Настройки берутся из экспорта, аргументы их переопределяют. Печатаются и сохраняются только сводные числа, без адресов.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,8 @@ if (!traces.length) {
   process.exit(1);
 }
 
-const { views, decisions, inexact } = await replayField(traces, { settings });
+const initial = args.has('initial') ? (JSON.parse(readFileSync(args.get('initial')!, 'utf8')) as ExportResponse).models : undefined;
+const { views, decisions, inexact } = await replayField(traces, { settings, initial });
 const recorded = recordedDecisions(views);
 const out = {
   settings: { ...DEFAULT_SETTINGS, ...settings },
