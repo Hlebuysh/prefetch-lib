@@ -61,7 +61,7 @@ async function main(): Promise<void> {
         environment: browserEnvironment,
       })
     : null;
-  const links = new DomLinkSource();
+  const links = new DomLinkSource({ traits: settings.collectTraces });
 
   const engine = new PrefetchEngine({
     registry,

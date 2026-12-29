@@ -82,6 +82,26 @@ export interface LinkCandidate {
   sameOrigin: boolean;
   /** Номер элемента в документе: различает ссылки с одинаковым адресом. Моделям не нужен. */
   element?: number;
+  /** Место в структуре страницы; есть, только если источник его измеряет. */
+  traits?: LinkTraits;
+}
+
+export type LinkArea = 'none' | 'nav' | 'header' | 'main' | 'aside' | 'footer';
+
+/** Признаки ссылки из разметки страницы, известные до любого действия пользователя. */
+export interface LinkTraits {
+  /** Ближайшая смысловая область страницы. */
+  area: LinkArea;
+  /** Место среди одинаковых соседних блоков, с нуля, и их число (1 — списка нет). Большие значения ограничены. */
+  position: number;
+  siblings: number;
+  textLength: number;
+  image: boolean;
+  /** Внутри заголовка или содержит его. */
+  heading: boolean;
+  paragraph: boolean;
+  table: boolean;
+  article: boolean;
 }
 
 /** Почему ссылки больше нет среди кандидатов: ушла из вьюпорта или скрыта, удалена из DOM, не вошла в лимит. */

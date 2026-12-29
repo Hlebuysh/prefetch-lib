@@ -70,6 +70,7 @@ export {
 // Сенсоры и хранилища
 export { NavigationSensor, type NavigationSensorOptions } from './sensors/navigation.ts';
 export { PointerSensor, ScrollSensor, LifecycleSensor } from './sensors/pointer.ts';
+export { linkTraits, type TraitElement } from './sensors/traits.ts';
 export { LinkInteractionSensor, DomLinkSource, type DomLinkSourceOptions } from './sensors/links.ts';
 export { MemoryStore, WebStorageStore } from './storage/stores.ts';
 

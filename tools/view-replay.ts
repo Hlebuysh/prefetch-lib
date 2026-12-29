@@ -2,7 +2,8 @@
 // делает такты в те же моменты, что и в браузере. В отличие от cursor-replay,
 // такты не моделируются таймером, поэтому решения можно сверять с записанными.
 
-import { PrefetchEngine, RecordingExecutor, type Clock, type Feedback, type LinkCandidate, type ModelRegistry, type Policy, type RecordedView } from '../src/index.ts';
+import { PrefetchEngine, RecordingExecutor, type Clock, type Feedback, type LinkCandidate, type LinkTraits, type ModelRegistry, type Policy, type RecordedView } from '../src/index.ts';
+import { unpackTraits } from '../src/recording/trace.ts';
 import { syntheticUrl } from './own-traces.ts';
 
 export interface ReplayedDecision {
@@ -187,7 +188,9 @@ class Scene {
   private view!: RecordedView;
   private t = 0;
   private cursor = 0;
+  private traitsCursor = 0;
   private renamed: number | null = null;
+  private readonly traits = new Map<number, LinkTraits>();
   private readonly present = new Map<number, { x: number; y: number; width: number; height: number; fixed: number }>();
 
   constructor(address: (a: string) => string) {
@@ -198,12 +201,19 @@ class Scene {
     this.view = view;
     this.t = -Infinity;
     this.cursor = 0;
+    this.traitsCursor = 0;
     this.renamed = null;
     this.present.clear();
+    this.traits.clear();
   }
 
   moveTo(t: number): void {
     this.t = t;
+    const traits = this.view.traits ?? [];
+    for (; this.traitsCursor < traits.length && traits[this.traitsCursor][0] <= t; this.traitsCursor++) {
+      const entry = traits[this.traitsCursor];
+      this.traits.set(entry[1], unpackTraits(entry));
+    }
     const layout = this.view.layout ?? [];
     for (; this.cursor < layout.length && layout[this.cursor][0] <= t; this.cursor++) {
       const entry = layout[this.cursor];
@@ -255,6 +265,7 @@ class Scene {
         rect: { x, y, width: r.width, height: r.height },
         inViewport: cx >= 0 && cx <= vw && cy >= 0 && cy <= vh,
         sameOrigin: link.sameOrigin,
+        traits: this.traits.get(element),
       };
     });
   }

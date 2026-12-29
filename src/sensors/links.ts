@@ -1,5 +1,6 @@
-import type { AbsenceReason, CandidateSource, LinkCandidate, Sensor, TelemetryEmit } from '../types.ts';
+import type { AbsenceReason, CandidateSource, LinkCandidate, LinkTraits, Sensor, TelemetryEmit } from '../types.ts';
 import { normalizeUrl } from '../core/url.ts';
+import { linkTraits } from './traits.ts';
 
 const elementIds = new WeakMap<Element, number>();
 let nextElementId = 0;
@@ -107,6 +108,8 @@ export interface DomLinkSourceOptions {
   max?: number;
   /** Сколько миллисекунд можно переиспользовать измеренную геометрию. */
   ttlMs?: number;
+  /** Измерять место ссылок в структуре страницы. */
+  traits?: boolean;
 }
 
 /**
@@ -119,6 +122,9 @@ export interface DomLinkSourceOptions {
 export class DomLinkSource implements CandidateSource {
   private readonly max: number;
   private readonly ttlMs: number;
+  private readonly withTraits: boolean;
+  /** До следующего изменения DOM: обход предков на каждом сборе был бы лишним. */
+  private traits = new WeakMap<HTMLAnchorElement, LinkTraits>();
   private readonly visible = new Set<HTMLAnchorElement>();
   private intersection?: IntersectionObserver;
   private mutation?: MutationObserver;
@@ -135,6 +141,7 @@ export class DomLinkSource implements CandidateSource {
   constructor(options: DomLinkSourceOptions = {}) {
     this.max = options.max ?? 150;
     this.ttlMs = options.ttlMs ?? 400;
+    this.withTraits = options.traits ?? false;
   }
 
   start(): void {
@@ -162,6 +169,7 @@ export class DomLinkSource implements CandidateSource {
 
   private scan(): void {
     if (!this.intersection) return;
+    this.traits = new WeakMap();
     for (const anchor of this.visible) if (!anchor.isConnected) this.visible.delete(anchor);
     // Повторный observe() уже наблюдаемого элемента ничего не делает.
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>('a[href]')) this.intersection.observe(anchor);
@@ -195,11 +203,18 @@ export class DomLinkSource implements CandidateSource {
         rect: { x: r.left, y: r.top, width: r.width, height: r.height },
         inViewport: cx >= 0 && cx <= vw && cy >= 0 && cy <= vh,
         sameOrigin: anchor.origin === location.origin,
+        ...(this.withTraits ? { traits: this.traitsOf(anchor) } : {}),
       });
     }
     this.cache = out;
     this.cacheTs = now;
     return out;
+  }
+
+  private traitsOf(anchor: HTMLAnchorElement): LinkTraits {
+    let traits = this.traits.get(anchor);
+    if (!traits) this.traits.set(anchor, (traits = linkTraits(anchor)));
+    return traits;
   }
 
   absence(element: number): AbsenceReason | undefined {

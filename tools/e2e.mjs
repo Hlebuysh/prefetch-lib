@@ -248,6 +248,7 @@ async function traceScenario({ page, evaluate, cdp, extensionId, origin, targetI
     ['ссылка открыта в другой вкладке', views.some((v) => v.steps.some((s) => s[0] === 'o') && v.opened?.length === 1)],
     ['SPA-переход подтверждён', following(1)?.cause === 'push' && after?.cause === 'replace'],
     ['нажатая ссылка не выбрана на новом экране', !!after && !after.decisions.some(([, link]) => after.links[link].url === spa.outcome.url || after.links[link].url === spa.links[spa.outcome.link]?.url), after && `решений ${after.decisions.length}, тактов ${after.rounds.length}, канал ${(after.conditions.at(-1) ?? after).env?.downlinkMbps} Мбит/с`],
+    ['место ссылок в разметке записано', all.every((v) => v.layout.every((e) => v.traits.some((x) => x[1] === e[1]))) && all.some((v) => v.traits.some((x) => x[4] > 1)), `областей: ${[...new Set(all.flatMap((v) => v.traits.map((x) => x[2])))].join(', ')}`],
     ['исчезнувшая ссылка отмечена', !!after?.layout.some((e) => e[2] === 'removed')],
     ['перезагрузка', views.some((v) => v.exit?.transition === 'reload')],
     ['уход по адресу', views.some((v) => v.start > after?.start && v.outcome.kind === 'unknown' && v.exit?.transition === 'typed')],

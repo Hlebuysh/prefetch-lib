@@ -1,4 +1,4 @@
-import type { AbsenceReason, CandidateSource, Environment, Feedback, LinkCandidate, SpeculationAction, TelemetryEvent, TelemetryKind, TelemetryMap } from '../types.ts';
+import type { AbsenceReason, CandidateSource, Environment, Feedback, LinkArea, LinkCandidate, LinkTraits, SpeculationAction, TelemetryEvent, TelemetryKind, TelemetryMap } from '../types.ts';
 import type { EngineEvents, ViewReport } from '../core/engine.ts';
 
 /**
@@ -49,6 +49,24 @@ export type RecordedLayout =
   | [t: number, element: number, x: number, y: number, width: number, height: number, fixed: 0 | 1]
   | [t: number, element: number, absence: AbsenceReason | 'renamed' | 'unknown'];
 
+/**
+ * Место ссылки в структуре страницы, замеченное на такте; записывается при изменении.
+ * `flags` — сумма по `TRAIT_FLAGS`.
+ */
+export type RecordedTraits = [t: number, element: number, area: LinkArea, position: number, siblings: number, textLength: number, flags: number];
+
+export const TRAIT_FLAGS = { image: 1, heading: 2, paragraph: 4, table: 8, article: 16 } as const;
+const FLAG_NAMES = Object.keys(TRAIT_FLAGS) as (keyof typeof TRAIT_FLAGS)[];
+
+export function packTraits(t: LinkTraits): [LinkArea, number, number, number, number] {
+  return [t.area, t.position, t.siblings, t.textLength, FLAG_NAMES.reduce((sum, name) => sum + (t[name] ? TRAIT_FLAGS[name] : 0), 0)];
+}
+
+export function unpackTraits([, , area, position, siblings, textLength, flags]: RecordedTraits): LinkTraits {
+  const has = (name: keyof typeof TRAIT_FLAGS): boolean => (flags & TRAIT_FLAGS[name]) !== 0;
+  return { area, position, siblings, textLength, image: has('image'), heading: has('heading'), paragraph: has('paragraph'), table: has('table'), article: has('article') };
+}
+
 export interface RecordedConditions {
   t: number;
   viewport: [width: number, height: number];
@@ -83,6 +101,8 @@ export interface RecordedView {
   /** Элементы-ссылки: номер адреса в `links` для каждого. */
   elements?: number[];
   layout?: RecordedLayout[];
+  /** С версии расширения 0.4.0. */
+  traits?: RecordedTraits[];
   /** Прокрутка в моменты замеров: переводит координаты документа обратно в экранные. */
   offsets?: [t: number, x: number, y: number][];
   /** Такты движка: время и число шагов `steps`, случившихся до такта. */
@@ -122,13 +142,14 @@ export interface TraceRecorderOptions {
 /** Виды телеметрии, которые нужны записи. */
 export const RECORDED_TELEMETRY: readonly TelemetryKind[] = ['pointer', 'scroll', 'link-hover', 'link-press', 'link-click', 'link-open'];
 
-type ViewV2 = RecordedView & Required<Pick<RecordedView, 'doc' | 'seq' | 'elements' | 'layout' | 'offsets' | 'rounds' | 'conditions'>>;
+type ViewV2 = RecordedView & Required<Pick<RecordedView, 'doc' | 'seq' | 'elements' | 'layout' | 'traits' | 'offsets' | 'rounds' | 'conditions'>>;
 
 interface ElementState {
   index: number;
   doc: RectTuple;
   screen: RectTuple;
   fixed: 0 | 1;
+  traits?: string;
 }
 
 type RectTuple = [number, number, number, number];
@@ -216,7 +237,7 @@ export class TraceRecorder {
     const { view } = draft;
     const shift = report.ts - view.start;
     for (const step of view.steps) step[1] -= shift;
-    for (const list of [view.layout, view.offsets, view.rounds]) for (const entry of list) entry[0] -= shift;
+    for (const list of [view.layout, view.traits, view.offsets, view.rounds]) for (const entry of list) entry[0] -= shift;
     for (const entry of view.conditions) entry.t -= shift;
     for (const link of view.links) link.sameOrigin = sameOriginOf(link.url, report.url);
     Object.assign(view, { before: [view.steps.length, view.rounds.length], url: report.url, trail: [...report.trail], start: report.ts, seq: this.seq++, cause: report.cause });
@@ -239,6 +260,7 @@ export class TraceRecorder {
         steps: [],
         elements: [],
         layout: [],
+        traits: [],
         offsets: [],
         rounds: [],
         conditions: [],
@@ -291,9 +313,13 @@ export class TraceRecorder {
         this.append(draft, draft.view.layout, [t, before.index, 'renamed']);
         before = undefined;
       }
+      const traits = c.traits && packTraits(c.traits);
+      const key = traits?.join();
+      if (traits && key !== before?.traits) this.append(draft, draft.view.traits, [t, element, ...traits]);
+      if (before) before.traits = key;
       if (before && close(before.fixed ? before.screen : before.doc, before.fixed ? screen : doc)) continue;
       const fixed = before && close(before.screen, screen) ? 1 : 0;
-      draft.present.set(id, { index: element, doc, screen, fixed });
+      draft.present.set(id, { index: element, doc, screen, fixed, traits: key });
       this.append(draft, draft.view.layout, [t, element, ...(fixed ? screen : doc), fixed]);
     }
     for (const id of gone) {
