@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StoredTrace } from '../extension/src/traces.ts';
-import { agreement, collectLeads, distribution, overlapping, quantile, recordedDecisions, summarizeLeads } from '../tools/lead.ts';
+import { agreement, collectLeads, distribution, overlapping, quantile, recordedDecisions, summarizeLeads, withPointer } from '../tools/lead.ts';
 import { replayField } from '../tools/field-replay.ts';
 import { page } from './helpers.ts';
 import type { MarkovPredictor } from '../src/predictors/markov.ts';
@@ -86,4 +86,16 @@ test('стенд начинает с моделей прошлого экспо�
   assert.deepEqual({ ...counts[A] }, { [C]: 2, [B]: 1 });
   assert.deepEqual({ ...counts[B] }, { [C]: 1 });
   assert.deepEqual(initial.predictors.markov.counts, { [A]: { [C]: 2 } });
+});
+
+test('документы без движения курсора не входят в показатели, короткий просмотр того же документа — входит', () => {
+  const human = view({ steps: [['p', 10, 1, 1], ['p', 20, 2, 2], ['p', 30, 3, 3]], decisions: [[500, 0, 'prefetch', 0.5]] });
+  const brief = view({ seq: 1 });
+  const robot = view({ doc: 'r', steps: [['p', 10, 5, 5], ['p', 20, 5, 5], ['p', 30, 5, 5]], decisions: [[500, 0, 'prefetch', 0.5]] });
+  const views = [human, robot, brief];
+  const included = withPointer(views, 3);
+  assert.deepEqual([...included], [human, brief]);
+  const s = collectLeads(views, recordedDecisions(views), included);
+  assert.deepEqual([s.views, s.navigations, s.prefetches, s.hits.length], [2, 2, 1, 1]);
+  assert.equal(withPointer(views, 0).size, 3);
 });

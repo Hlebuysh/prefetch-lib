@@ -42,14 +42,31 @@ export function recordedDecisions(views: readonly StoredTrace[]): ReplayedDecisi
   return views.map((v) => v.decisions.map(([t, link, action, probability]) => ({ t, url: address(v.links[link].url), action, probability })));
 }
 
-export function collectLeads(views: readonly StoredTrace[], decisions: readonly (readonly ReplayedDecision[])[]): LeadSample {
+/**
+ * Просмотры документов, где курсор побывал хотя бы в `minPoints` разных точках.
+ * Автоматизация браузера ходит по страницам без мыши или ставит курсор сразу в цель.
+ * Считается по документу: отдельные просмотры внутри SPA бывают слишком короткими.
+ */
+export function withPointer(views: readonly StoredTrace[], minPoints: number): Set<StoredTrace> {
+  const points = new Map<unknown, Set<string>>();
+  const key = (v: StoredTrace): unknown => v.doc ?? v;
+  for (const v of views) {
+    const seen = points.get(key(v)) ?? new Set<string>();
+    points.set(key(v), seen);
+    for (const s of v.steps) if (s[0] === 'p') seen.add(`${s[2]},${s[3]}`);
+  }
+  return new Set(views.filter((v) => points.get(key(v))!.size >= minPoints));
+}
+
+/** `included` ограничивает подсчёт частью просмотров; без него берутся все. */
+export function collectLeads(views: readonly StoredTrace[], decisions: readonly (readonly ReplayedDecision[])[], included?: ReadonlySet<StoredTrace>): LeadSample {
   const address = addressBook(views);
   const skipped = withoutVerdict(views);
   // Переоткрытый просмотр без вердикта с известным уходом означает, что клик всё-таки сработал, только медленно.
   const awaited = new Set([...skipped].filter((v) => v.exit && v.cause === 'reopen').map((v) => `${v.doc}:${v.seq! - 1}`));
-  const sample: LeadSample = { views: 0, excluded: skipped.size, ambiguous: 0, navigations: 0, unconfirmed: 0, prefetches: 0, hits: [] };
+  const sample: LeadSample = { views: 0, excluded: [...skipped].filter((v) => !included || included.has(v)).length, ambiguous: 0, navigations: 0, unconfirmed: 0, prefetches: 0, hits: [] };
   views.forEach((view, i) => {
-    if (skipped.has(view)) return;
+    if (skipped.has(view) || (included && !included.has(view))) return;
     const { outcome } = view;
     sample.views += 1;
     const target = outcome.url === null ? null : address(outcome.url);

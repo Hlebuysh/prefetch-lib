@@ -1,14 +1,15 @@
 // Запас времени предзагрузки по экспорту расширения: в поле и на стенде.
 //
-//   node tools/replay-lead.ts --file webprefetch-….json [--models markov,pointer] [--thrift 2] [--combiner max] [--initial раньше.json] [--json out.json]
+//   node tools/replay-lead.ts --file webprefetch-….json [--models markov,pointer] [--thrift 2] [--combiner max] [--initial раньше.json] [--min-pointer 10] [--json out.json]
 //
 // --initial — экспорт, снятый перед началом записи: его модели становятся начальными.
+// --min-pointer — считать показатели только по документам, где курсор побывал в стольких точках (отсев автоматизации); модели видят все записи.
 // Настройки берутся из экспорта, аргументы их переопределяют. Печатаются и сохраняются только сводные числа, без адресов.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DEFAULT_SETTINGS, MODEL_KEYS, type CombinerKey, type ExportResponse, type Settings } from '../extension/src/shared.ts';
 import { replayField } from './field-replay.ts';
-import { agreement, collectLeads, overlapping, recordedDecisions, summarizeLeads, type LeadDistribution } from './lead.ts';
+import { agreement, collectLeads, overlapping, recordedDecisions, summarizeLeads, withPointer, type LeadDistribution } from './lead.ts';
 
 const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i].replace(/^--/, ''), process.argv[i + 1]);
@@ -38,14 +39,19 @@ if (!traces.length) {
 const initial = args.has('initial') ? (JSON.parse(readFileSync(args.get('initial')!, 'utf8')) as ExportResponse).models : undefined;
 const { views, decisions, inexact } = await replayField(traces, { settings, initial });
 const recorded = recordedDecisions(views);
+const minPointer = Number(args.get('min-pointer') ?? 0);
+if (!Number.isInteger(minPointer) || minPointer < 0) throw new Error('--min-pointer: нужно целое число не меньше нуля');
+const included = withPointer(views, minPointer);
 const out = {
   settings: { ...DEFAULT_SETTINGS, ...settings },
   formats: { v1: traces.filter((t) => t.v === 1).length, v2: traces.filter((t) => t.v === 2).length },
   inexact,
+  minPointer,
+  included: included.size,
   overlapping: overlapping(views),
   agreement: agreement(recorded, decisions),
-  field: summarizeLeads(collectLeads(views, recorded)),
-  stand: summarizeLeads(collectLeads(views, decisions)),
+  field: summarizeLeads(collectLeads(views, recorded, included)),
+  stand: summarizeLeads(collectLeads(views, decisions, included)),
 };
 
 const pct = (x: number): string => `${(x * 100).toFixed(1)} %`;
@@ -53,6 +59,7 @@ const row = (name: string, d: LeadDistribution): string =>
   `| ${[name, d.n, ...(d.quantiles?.map((x) => Math.round(x)) ?? Array<string>(5).fill('—')), ...d.margins.map((m) => `${pct(m.ofHits)} / ${pct(m.ofNavigations)}`)].join(' | ')} |`;
 
 console.log(`Записей: v1 — ${out.formats.v1}, v2 — ${out.formats.v2}; начались до конца какого-либо более раннего просмотра: ${pct(out.overlapping)}`);
+if (minPointer) console.log(`Показатели — по документам с курсором (от ${minPointer} точек): ${included.size} просмотров из ${views.length}`);
 for (const [title, s] of [['Поле', out.field], ['Стенд', out.stand]] as const) {
   console.log(`\n## ${title}\n`);
   console.log(`Просмотров ${s.views}, исключено без вердикта ${s.excluded}, переходов ${s.navigations}${s.unconfirmed ? ` (не подтверждены ${s.unconfirmed})` : ''}, загрузок ${s.prefetches}, попаданий ${s.hits}; точность ${pct(s.precision)}, полнота ${pct(s.recall)}`);
